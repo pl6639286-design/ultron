@@ -657,7 +657,7 @@ async function callNvidiaChat(
   );
 }
 
-async function createApp() {
+export function createApiApp() {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '4mb' }));
@@ -1051,6 +1051,12 @@ function getPreferredVoiceId(input?: unknown): string {
     }
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1072,7 +1078,9 @@ function getPreferredVoiceId(input?: unknown): string {
   });
 }
 
-createApp().catch((err) => {
-  console.error('Failed to start Jarvis Live server:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error('Failed to start Jarvis Live server:', err);
+    process.exit(1);
+  });
+}
