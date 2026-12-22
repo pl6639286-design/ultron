@@ -35,7 +35,7 @@ export function AuthGate({ loading, busy, error, onSignIn }: AuthGateProps) {
             ULTRON-OS
           </h1>
           <p className="font-mono text-[11px] text-[#94a3b8] leading-relaxed">
-            Sign in with your authorized Google account to unlock chat, voice, screen vision, and memory.
+            Sign in with your Google account to unlock chat, voice, screen vision, and memory.
           </p>
         </div>
 
