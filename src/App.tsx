@@ -1142,9 +1142,12 @@ export default function App() {
       await signInWithGoogle();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
-      const friendly = /popup-closed-by-user/i.test(msg)
-        ? 'Sign-in popup was closed before completing login.'
-        : msg;
+      const host = window.location.hostname || 'this domain';
+      const friendly = /unauthorized-domain/i.test(msg)
+        ? `Domain not authorized in Firebase Auth: add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`
+        : /popup-closed-by-user/i.test(msg)
+          ? 'Sign-in popup was closed before completing login.'
+          : msg;
       setAuthError(friendly);
       setSyncNotice(friendly);
     } finally {

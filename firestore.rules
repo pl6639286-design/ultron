@@ -25,7 +25,7 @@ service cloud.firestore {
 
     function isAllowedEmail() {
       return request.auth.token.email is string
-        && request.auth.token.email.lower() in ['stytufut@gmail.com'];
+        && request.auth.token.email.lower() in ['stytufut@gmail.com', 'pl6639286@gmail.com'];
     }
 
     function isVerifiedOwner(userId) {

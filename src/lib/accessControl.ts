@@ -1,4 +1,7 @@
-export const DEFAULT_ALLOWED_EMAILS: readonly string[] = ['stytufut@gmail.com'];
+export const DEFAULT_ALLOWED_EMAILS: readonly string[] = [
+  'stytufut@gmail.com',
+  'pl6639286@gmail.com',
+];
 
 export function parseAllowedEmails(raw?: string | null): string[] {
   const cleaned = (raw || '')
