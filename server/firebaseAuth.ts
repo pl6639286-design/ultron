@@ -3,10 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { NextFunction, Request, Response } from 'express';
-import { isEmailAllowed, parseAllowedEmails } from '../src/lib/accessControl';
+import { isEmailAllowed, parseAllowedEmails } from '../src/lib/accessControl.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname = (() => {
+  try {
+    return import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
+  } catch {
+    return process.cwd();
+  }
+})();
 
 const GOOGLE_JWKS_URL =
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';

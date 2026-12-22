@@ -4,7 +4,7 @@ import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { requireAllowedUser } from './server/firebaseAuth';
+import { requireAllowedUser } from './server/firebaseAuth.js';
 import {
   NVIDIA_CHAT_URL,
   NVIDIA_DECISION_MODEL,
@@ -15,10 +15,15 @@ import {
   parseSystemOneResponse,
   type DecisionQuestion,
   type ParsedDecisionSummary,
-} from './src/lib/nvidiaClient';
+} from './src/lib/nvidiaClient.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname = (() => {
+  try {
+    return import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
+  } catch {
+    return process.cwd();
+  }
+})();
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
@@ -1057,7 +1062,7 @@ function getPreferredVoiceId(input?: unknown): string {
 async function startServer() {
   const app = createApiApp();
 
-  if (!isProduction) {
+  if (!isProduction && !process.env.VERCEL) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
