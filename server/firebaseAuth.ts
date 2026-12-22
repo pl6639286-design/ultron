@@ -189,15 +189,25 @@ function verifyWithJwk(
 }
 
 export async function requireAllowedUser(req: Request, res: Response, next: NextFunction) {
+  const headerToken = req.headers['x-firebase-id-token'];
+  const customToken =
+    typeof headerToken === 'string'
+      ? headerToken.trim()
+      : Array.isArray(headerToken)
+        ? (headerToken[0] || '').trim()
+        : '';
+
   const authHeader = (req.headers.authorization || '').trim();
-  const match = /^Bearer\s+(.+)$/i.exec(authHeader);
-  if (!match?.[1]) {
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+  const rawToken = customToken || bearerMatch?.[1]?.trim() || '';
+
+  if (!rawToken) {
     res.status(401).json({ error: 'Authentication required. Please sign in first.' });
     return;
   }
 
   try {
-    const authUser = await verifyFirebaseIdToken(match[1].trim());
+    const authUser = await verifyFirebaseIdToken(rawToken);
     const allowlist = parseAllowedEmails(process.env.ALLOWED_USER_EMAILS);
     if (!isEmailAllowed(authUser.email, allowlist)) {
       res.status(403).json({

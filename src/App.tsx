@@ -204,15 +204,23 @@ export default function App() {
       setAuthChecking(true);
       setAuthError(null);
       try {
-        const authRes = await authedFetch('/api/auth/me');
+        const authRes = await authedFetch('/api/auth/me', {}, nextUser);
         if (!active) return;
         if (!authRes.ok) {
-          let message = 'Access denied — this Google account is not authorized to use ULTRON-OS.';
-          try {
-            const errBody = (await authRes.json()) as { error?: string };
-            if (errBody.error) message = errBody.error;
-          } catch {
-            // keep default message
+          const emailLabel = nextUser.email || 'this account';
+          const contentType = authRes.headers.get('content-type') || '';
+          let message = `Access verification failed (HTTP ${authRes.status}) for ${emailLabel}.`;
+          if (contentType.includes('application/json')) {
+            try {
+              const errBody = (await authRes.json()) as { error?: string };
+              if (errBody.error) message = errBody.error;
+            } catch {
+              // keep status-based message
+            }
+          } else if (authRes.status === 404) {
+            message = `Auth endpoint unavailable (HTTP 404) for ${emailLabel}. Refresh the app or redeploy so the latest backend is live.`;
+          } else {
+            message = `Auth check blocked by proxy/server (HTTP ${authRes.status}) for ${emailLabel}. Please refresh and try again.`;
           }
           setAccessAllowed(false);
           setAuthError(message);
