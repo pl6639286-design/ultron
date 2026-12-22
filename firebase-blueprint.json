@@ -1,0 +1,160 @@
+{
+  "entities": {
+    "Conversation": {
+      "title": "Conversation",
+      "description": "A saved chat conversation thread owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns this conversation.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short conversation title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "description": "Short snippet of the latest message.",
+          "maxLength": 200
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Total number of messages saved in this conversation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["ownerId", "title", "lastMessagePreview", "messageCount", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "A single user or assistant message inside a conversation.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns this message.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "conversationId": {
+          "type": "string",
+          "description": "Parent conversation document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Speaker role."
+        },
+        "content": {
+          "type": "string",
+          "description": "Message body text.",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "timestampLabel": {
+          "type": "string",
+          "description": "Formatted IST display timestamp.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "modelUsed": {
+          "type": "string",
+          "description": "Optional NVIDIA model identifier.",
+          "maxLength": 120
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["live", "demo"],
+          "description": "Optional response mode."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["ownerId", "conversationId", "role", "content", "timestampLabel", "createdAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "A durable long-term memory fact or preference remembered across conversations.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns this memory.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["profile", "preference", "project", "fact", "instruction"],
+          "description": "Memory classification."
+        },
+        "key": {
+          "type": "string",
+          "description": "Normalized short key for deduplication.",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-z0-9_\\-]+$"
+        },
+        "content": {
+          "type": "string",
+          "description": "Fact text recalled into future chats.",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "source": {
+          "type": "string",
+          "enum": ["auto", "manual"],
+          "description": "Whether the memory was auto-extracted or added manually."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["ownerId", "category", "key", "content", "source", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "User-scoped conversation threads."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages belonging to a user's conversation thread."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "User-scoped long-term memories recalled across sessions."
+    }
+  }
+}

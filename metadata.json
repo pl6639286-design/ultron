@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis Live",
+  "description": "Conversational voice and text AI companion featuring a reactive numeric-matrix portrait that blinks and lip-syncs in real time, powered by NVIDIA Nemotron Decision and Chat APIs.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

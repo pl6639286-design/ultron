@@ -1,0 +1,185 @@
+export type AssistantMode = 'chat' | 'talk';
+
+export interface ModeCommandResult {
+  targetMode: AssistantMode | null;
+  isPureSwitch: boolean;
+  remainder: string;
+}
+
+const TALK_MODE_PATTERNS: RegExp[] = [
+  /\b(?:switch|change|set|put|turn|go|convert)\s+(?:your\s+|the\s+|my\s+)?(?:mode\s+)?(?:from\s+chat(?:\s+mode)?\s+)?(?:to|in|into)\s+(?:talk(?:ing)?|voice|speak(?:ing)?|audio|call)(?:\s+mode)?\b/gi,
+  /\bchat(?:\s+mode)?\s+(?:se|to)\s+talk(?:ing)?(?:\s+mode)?\b/gi,
+  /\b(?:talk(?:ing)?|voice|speak(?:ing)?|audio|call)\s+mode(?:\s+(?:on|mein|me|karo|kar\s*do|please|plz|aa\s*jao|convert\s*ho\s*jao))?\b/gi,
+  /\b(?:real[\s-]?time\s+(?:baat|talk|voice)|live\s+(?:baat|talk|call|voice))\b/gi,
+  /\b(?:start|begin)\s+(?:talking|call)\b/gi,
+  /\bturn\s+on\s+(?:the\s+)?voice\b/gi,
+  /\breply\s+(?:by|with|in)\s+(?:voice|speaking|talking)\b/gi,
+  /\b(?:bol\s*ke|bolkar|awaaz\s*(?:on|se)|awaz\s*(?:on|se))\s*(?:answer|reply|batao|baat\s*karo)?\b/gi,
+  /\b(?:mujhe\s+|mujhse\s+)?baat(?:cheet|chit)?\s+(?:karo|karni|karna|kare|karne)\b/gi,
+  /(?:चैट\s*मोड\s*से\s*)?(?:टॉक|टॉकिंग|वॉयस|वॉइस|कॉल)\s*मोड(?:\s*(?:में|मे|ऑन|चालू|करो|कर\s*दो|आ\s*जाओ|बदलो))?/g,
+  /(?:मुझसे\s+)?(?:बातचीत|बात)\s*(?:करो|करनी|करने(?:\s*के\s*लिए)?)/g,
+  /(?:बोल\s*के|बोलकर)\s*(?:बताओ|आंसर\s*दो|जवाब\s*दो|बात\s*करो)?/g,
+];
+
+const CHAT_MODE_PATTERNS: RegExp[] = [
+  /\b(?:switch|change|set|put|turn|go|convert)\s+(?:your\s+|the\s+|my\s+)?(?:mode\s+)?(?:from\s+talk(?:ing)?(?:\s+mode)?\s+)?(?:to|in|into)\s+(?:chat(?:ting)?|text|silent|quiet|mute)(?:\s+mode)?\b/gi,
+  /\btalk(?:ing)?(?:\s+mode)?\s+(?:se|to)\s+chat(?:\s+mode)?\b/gi,
+  /\b(?:chat|text|silent|quiet|mute)\s+mode(?:\s+(?:on|mein|me|karo|kar\s*do|please|plz|aa\s*jao|convert\s*ho\s*jao))?\b/gi,
+  /\b(?:only|just)\s+(?:chat|text|type)\b/gi,
+  /\b(?:answer|reply)\s+(?:only\s+)?in\s+(?:chat|text)\b/gi,
+  /\b(?:turn\s+off\s+(?:the\s+)?voice|end\s+(?:the\s+)?call|hang\s+up)\b/gi,
+  /\bstop\s+(?:talking|speaking)\b/gi,
+  /\b(?:chup\s+ho\s+jao|sirf\s+chat|sirf\s+likh\s*ke|likh\s*ke\s*batao|likhkar\s*batao|awaaz\s*band|awaz\s*band|call\s*band)\b/gi,
+  /(?:टॉक\s*मोड\s*से\s*)?(?:चैट|टेक्स्ट|साइलेंट|म्यूट)\s*मोड(?:\s*(?:में|मे|ऑन|चालू|करो|कर\s*दो|आ\s*जाओ))?/g,
+  /(?:सिर्फ\s*चैट|चुप\s*हो\s*जाओ|लिख\s*के\s*बताओ|लिखकर\s*बताओ|आवाज़\s*बंद|आवाज\s*बंद|कॉल\s*बंद)/g,
+];
+
+const FILLER_CLEANUP =
+  /\b(?:hey|hi|ok|okay|yo|please|plz|ultron|jarvis|now|yaar|bhai|bro|and|aur|or|then|change|convert|your|mode|from|to|in|into|me|mein|se|sirf|only|just|chalu|karo|kar\s*do|ho\s*jao|aa\s*jao|on|for|real[\s-]?time|baat(?:cheet|chit)?|karne|ke|liye|chat|talk|talking|voice)\b|[,.;:!?।]/gi;
+
+const DEVANAGARI_FILLER_CLEANUP =
+  /(?:अल्ट्रॉन|जार्विस|अब|प्लीज़|प्लीज|और|तो|या|मेरा|मेरी|मोड|ऑन|चालू|करो|कर\s*दो|सिर्फ|में|मे|से|बदलो|बदल|कन्वर्ट|हो\s*जाओ|आ\s*जाओ|चेंज|दो|के\s*लिए|बातचीत|करने|चैट|टॉक|टॉकिंग|वॉयस|वॉइस)/g;
+
+function findLastMatchIndex(input: string, patterns: RegExp[]): { matched: boolean; lastIndex: number } {
+  let matched = false;
+  let lastIndex = -1;
+  for (const raw of patterns) {
+    const regex = new RegExp(raw.source, raw.flags.includes('g') ? raw.flags : `${raw.flags}g`);
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(input)) !== null) {
+      matched = true;
+      const endPos = m.index + m[0].length;
+      if (endPos >= lastIndex) {
+        lastIndex = endPos;
+      }
+    }
+  }
+  return { matched, lastIndex };
+}
+
+function stripPatterns(input: string, patterns: RegExp[]): string {
+  let out = input;
+  for (const raw of patterns) {
+    const regex = new RegExp(raw.source, raw.flags.includes('g') ? raw.flags : `${raw.flags}g`);
+    out = out.replace(regex, ' ');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+export function detectModeCommand(input: string): ModeCommandResult {
+  const cleaned = input.trim();
+  if (!cleaned) {
+    return { targetMode: null, isPureSwitch: false, remainder: '' };
+  }
+
+  const talkMatch = findLastMatchIndex(cleaned, TALK_MODE_PATTERNS);
+  const chatMatch = findLastMatchIndex(cleaned, CHAT_MODE_PATTERNS);
+
+  if (!talkMatch.matched && !chatMatch.matched) {
+    return { targetMode: null, isPureSwitch: false, remainder: cleaned };
+  }
+
+  // Handle explicit transition phrases ("from chat to talk" / "chat mode se talk mode")
+  let targetMode: AssistantMode;
+  if (/(?:chat|चैट).{0,18}(?:se|to|से).{0,14}(?:talk|voice|टॉक|वॉयस)/i.test(cleaned)) {
+    targetMode = 'talk';
+  } else if (/(?:talk|voice|टॉक|वॉयस).{0,18}(?:se|to|से).{0,14}(?:chat|text|चैट|टेक्स्ट)/i.test(cleaned)) {
+    targetMode = 'chat';
+  } else {
+    targetMode = talkMatch.lastIndex >= chatMatch.lastIndex ? 'talk' : 'chat';
+  }
+
+  const stripped = stripPatterns(
+    stripPatterns(cleaned, targetMode === 'talk' ? TALK_MODE_PATTERNS : CHAT_MODE_PATTERNS),
+    targetMode === 'talk' ? CHAT_MODE_PATTERNS : TALK_MODE_PATTERNS
+  )
+    .replace(/^[\s,.:;!?-]+|[\s,.:;!?-]+$/g, '')
+    .trim();
+
+  const meaningfulLeftover = stripped
+    .replace(FILLER_CLEANUP, ' ')
+    .replace(DEVANAGARI_FILLER_CLEANUP, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const isPureSwitch = meaningfulLeftover.length < 3;
+  return {
+    targetMode,
+    isPureSwitch,
+    remainder: isPureSwitch ? '' : stripped,
+  };
+}
+
+const SCREEN_QUERY_PATTERNS: RegExp[] = [
+  /\b(?:what(?:'s|s|\s+is)|show|read|check|see|look(?:\s+at)?|watch|explain|describe|analyze|analyse|debug|fix|help(?:\s+me)?\s+with)\b.{0,28}\b(?:my\s+|the\s+|this\s+)?screen\b/i,
+  /\b(?:on|in)\s+(?:my|the|this)\s+screen\b/i,
+  /\b(?:screen\s+(?:dekho|dekh|batao|padho|check|pe|par|share|capture|read))\b/i,
+  /\b(?:meri|mere)\s+screen\b/i,
+  /\bwhat\s+am\s+i\s+(?:looking\s+at|seeing|viewing|working\s+on)\b/i,
+  /(?:मेरे|मेरी|अभी)?\s*स्क्रीन\s*(?:पे|पर|को)?\s*(?:क्या|देखो|देख|बताओ|पढ़ो|चेक)/i,
+  /स्क्रीन\s*पर\s*क्या\s*चल\s*रहा/i,
+  /स्क्रीन\s*देख/i,
+];
+
+export function isScreenQuery(input: string): boolean {
+  const cleaned = input.trim();
+  if (!cleaned) return false;
+  return SCREEN_QUERY_PATTERNS.some((pattern) => pattern.test(cleaned));
+}
+
+export function isDevanagariOrHinglish(input: string): boolean {
+  if (/[\u0900-\u097F]/.test(input)) return true;
+  return /\b(?:karo|batao|baat|kya|hai|hain|mera|meri|mere|mujhe|dekho|screen pe|chup|sirf|bol ke|likh ke|nahi|yaar|bhai|kaise|aaj|kaam|haan|ji)\b/i.test(
+    input
+  );
+}
+
+const TALK_GREETINGS_HINGLISH = [
+  'Yes boss! Kaise ho? Boliye aaj kya kaam karna hai, main poori tarah ready hoon.',
+  'Haan ji sir! Kaise yaad kiya mujhe? Bataiye aaj kis cheez pe kaam shuru karein?',
+  'Yes sir, line open hai! Boliye kya chal raha hai, aaj kya banana ya solve karna hai?',
+];
+
+const TALK_GREETINGS_HINDI = [
+  'यस बॉस! कैसे हो? चलिए बताइए आज कैसे काम करना है, मैं पूरी तरह सुन रहा हूँ।',
+  'हाँ जी सर! बताइए कैसे याद किया? आज क्या काम करना है या क्या जानना चाहते हैं?',
+  'जी बॉस, आवाज़ बिल्कुल क्लियर है! बोलिए आज क्या प्लान है?',
+];
+
+const TALK_GREETINGS_ENGLISH = [
+  'Yes boss, I am right here! How are you doing, and what are we tackling today?',
+  'Right here, sir! Good to hear your voice—what would you like to work on?',
+  'Online and listening, boss. Tell me what you need and we will handle it together.',
+];
+
+let greetingCursor = 0;
+
+function pickNext(list: string[]): string {
+  const item = list[greetingCursor % list.length];
+  greetingCursor += 1;
+  return item;
+}
+
+export function buildModeConfirmationReply(targetMode: AssistantMode, userInput: string): string {
+  const useHindi = /[\u0900-\u097F]/.test(userInput);
+  const useHinglish = !useHindi && isDevanagariOrHinglish(userInput);
+
+  if (targetMode === 'talk') {
+    if (useHindi) return pickNext(TALK_GREETINGS_HINDI);
+    if (useHinglish) return pickNext(TALK_GREETINGS_HINGLISH);
+    return pickNext(TALK_GREETINGS_ENGLISH);
+  }
+
+  if (useHindi) return 'जी बॉस, चैट मोड ऑन है। अब मैं सिर्फ लिखकर जवाब दूँगा।';
+  if (useHinglish) return 'Ji boss, chat mode on hai. Ab main sirf likh ke jawab dunga.';
+  return 'Got it, boss. Chat mode active—text replies only from here.';
+}
+
+export function buildScreenNotSharedReply(userInput: string): string {
+  const useHindi = /[\u0900-\u097F]/.test(userInput);
+  const useHinglish = !useHindi && isDevanagariOrHinglish(userInput);
+
+  if (useHindi) return 'बॉस, आपकी स्क्रीन देखने के लिए ऊपर SHARE SCREEN दबाइए, फिर मैं तुरंत देख कर मदद करता हूँ।';
+  if (useHinglish) return 'Boss, screen dekhne ke liye upar SHARE SCREEN dabaiye, phir main turant dekh ke madad karta hoon.';
+  return 'Click Share Screen above, boss, and I will look right at your display and help.';
+}

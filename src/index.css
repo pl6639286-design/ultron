@@ -1,0 +1,191 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Chakra Petch", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --canvas: #06070a;
+  --panel: rgba(13, 16, 22, 0.92);
+  --panel-header: rgba(20, 24, 32, 0.96);
+  --crimson: #ef4444;
+  --crimson-bright: #ff4545;
+  --crimson-glow: rgba(239, 68, 68, 0.45);
+  --crimson-dim: rgba(239, 68, 68, 0.16);
+  --border-slate: rgba(148, 163, 184, 0.22);
+  --ink: #eef2f6;
+  --ink-muted: #94a3b8;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+}
+
+/* Subtle dark carbon/dot micro-grid backdrop matching the workstation reference */
+.ultron-grid-bg {
+  background-color: #06070a;
+  background-image:
+    radial-gradient(circle at 38% 50%, rgba(220, 38, 38, 0.14) 0%, rgba(127, 29, 29, 0.05) 28%, rgba(6, 7, 10, 0) 60%),
+    radial-gradient(rgba(148, 163, 184, 0.09) 1px, transparent 1px),
+    linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px, 72px 72px, 72px 72px;
+}
+
+.hud-panel {
+  position: relative;
+  background: linear-gradient(180deg, rgba(16, 19, 26, 0.94) 0%, rgba(9, 11, 15, 0.96) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.hud-panel::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, rgba(239, 68, 68, 0.95) 0%, rgba(239, 68, 68, 0.28) 55%, rgba(148, 163, 184, 0.18) 100%);
+  pointer-events: none;
+}
+
+.hud-terminal {
+  position: relative;
+  background: linear-gradient(180deg, rgba(18, 9, 11, 0.9) 0%, rgba(10, 7, 9, 0.95) 100%);
+  border: 1px solid rgba(239, 68, 68, 0.62);
+  box-shadow:
+    0 0 26px rgba(239, 68, 68, 0.16),
+    inset 0 0 28px rgba(239, 68, 68, 0.06);
+}
+
+.hud-corner-brackets {
+  position: relative;
+}
+
+.hud-corner-brackets::before,
+.hud-corner-brackets::after {
+  content: '';
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-color: #ff4545;
+  pointer-events: none;
+}
+
+.hud-corner-brackets::before {
+  top: -1px;
+  left: -1px;
+  border-top: 2px solid #ff4545;
+  border-left: 2px solid #ff4545;
+}
+
+.hud-corner-brackets::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 2px solid #ff4545;
+  border-right: 2px solid #ff4545;
+}
+
+.hud-top-bar {
+  background: linear-gradient(180deg, rgba(24, 28, 36, 0.98) 0%, rgba(12, 15, 20, 0.98) 100%);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  box-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+}
+
+.hud-bottom-bar {
+  background: linear-gradient(0deg, rgba(16, 19, 25, 0.98) 0%, rgba(10, 12, 16, 0.96) 100%);
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+@keyframes spinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes spinReverseSlow {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes corePulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.035);
+    opacity: 1;
+  }
+}
+
+@keyframes waveBar {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-spin-slow {
+  animation: spinSlow 42s linear infinite;
+}
+
+.animate-spin-reverse-slow {
+  animation: spinReverseSlow 28s linear infinite;
+}
+
+.animate-core-pulse {
+  animation: corePulse 3.4s ease-in-out infinite;
+}
+
+/* Custom sleek crimson-tinted scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(239, 68, 68, 0.32);
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(239, 68, 68, 0.56);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
