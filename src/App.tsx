@@ -1,5 +1,6 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AuthGate } from './components/AuthGate';
 import { DecisionGuardPanel } from './components/DecisionGuardPanel';
 import { MemoryHistoryPanel } from './components/MemoryHistoryPanel';
 import { NetworkStatusPanel } from './components/NetworkStatusPanel';
@@ -23,7 +24,7 @@ import {
   type AssistantMode,
 } from './lib/assistantMode';
 import type { AvatarMood, AvatarPhase } from './lib/faceRig';
-import { auth, signInWithGoogle, signOutUser } from './lib/firebase';
+import { auth, authedFetch, signInWithGoogle, signOutUser } from './lib/firebase';
 import {
   extractMemoriesFromMessage,
   makeConversationTitle,
@@ -99,6 +100,9 @@ export default function App() {
 
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authChecking, setAuthChecking] = useState(false);
+  const [accessAllowed, setAccessAllowed] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [conversations, setConversations] = useState<ConversationSummary[]>(() =>
@@ -175,21 +179,68 @@ export default function App() {
     async () => undefined
   );
 
-  // Sync Firebase auth state and hydrate cloud conversations + memories on sign-in
+  // Sync Firebase auth state, verify server allowlist, and hydrate cloud conversations + memories
   useEffect(() => {
+    let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      if (!active) return;
       setUser(nextUser);
       setAuthReady(true);
-      if (!nextUser || !nextUser.emailVerified) return;
+
+      if (!nextUser) {
+        setAccessAllowed(false);
+        setAuthChecking(false);
+        return;
+      }
+
+      if (!nextUser.emailVerified) {
+        setAccessAllowed(false);
+        setAuthChecking(false);
+        setAuthError('Access denied — please verify your Google email address before signing in.');
+        void signOutUser().catch(() => undefined);
+        return;
+      }
+
+      setAuthChecking(true);
+      setAuthError(null);
+      try {
+        const authRes = await authedFetch('/api/auth/me');
+        if (!active) return;
+        if (!authRes.ok) {
+          let message = 'Access denied — this Google account is not authorized to use ULTRON-OS.';
+          try {
+            const errBody = (await authRes.json()) as { error?: string };
+            if (errBody.error) message = errBody.error;
+          } catch {
+            // keep default message
+          }
+          setAccessAllowed(false);
+          setAuthError(message);
+          void signOutUser().catch(() => undefined);
+          return;
+        }
+        setAccessAllowed(true);
+      } catch {
+        if (!active) return;
+        setAccessAllowed(false);
+        setAuthError('Unable to verify access with the server. Please try signing in again.');
+        void signOutUser().catch(() => undefined);
+        return;
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+
       try {
         const [cloudConvs, cloudMems] = await Promise.all([
           listCloudConversations(nextUser.uid),
           listCloudMemories(nextUser.uid),
         ]);
+        if (!active) return;
         if (cloudConvs.length > 0) {
           setConversations(cloudConvs);
           saveLocalConversations(cloudConvs);
           const msgs = await loadCloudMessages(nextUser.uid, cloudConvs[0].id);
+          if (!active) return;
           setActiveConversationId(cloudConvs[0].id);
           setMessages(msgs);
         }
@@ -199,10 +250,15 @@ export default function App() {
         }
         setSyncNotice(null);
       } catch {
-        setSyncNotice('Cloud sync encountered a permission or network issue. Local history remains active.');
+        if (active) {
+          setSyncNotice('Cloud sync encountered a permission or network issue. Local history remains active.');
+        }
       }
     });
-    return unsubscribe;
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -232,27 +288,7 @@ export default function App() {
         if (!active) return;
         setConfigured(Boolean(data.configured));
         if (data.chatModel) setActiveModel(data.chatModel);
-        const hasEl = Boolean(data.elevenLabsConfigured);
-        setElevenLabsConfigured(hasEl);
-        if (hasEl) {
-          fetch('/api/voices')
-            .then((vr) => vr.json())
-            .then(
-              (vd: {
-                voices?: Array<{ id: string; name: string; category?: string; accent?: string; gender?: string }>;
-              }) => {
-                if (!active || !Array.isArray(vd.voices) || vd.voices.length === 0) return;
-                setVoiceOptions(vd.voices);
-                const preferred =
-                  vd.voices.find((v) => /sarah|rachel|aria|bella|female/i.test(`${v.name} ${v.gender || ''}`)) ||
-                  vd.voices[0];
-                setSelectedVoiceId(preferred.id);
-              }
-            )
-            .catch(() => {
-              // Keep default voice id on server
-            });
-        }
+        setElevenLabsConfigured(Boolean(data.elevenLabsConfigured));
       })
       .catch(() => {
         if (active) setConfigured(false);
@@ -261,6 +297,34 @@ export default function App() {
       active = false;
     };
   }, []);
+
+  // Load ElevenLabs voice options only after user sign-in & allowlist check pass
+  useEffect(() => {
+    if (!accessAllowed || !elevenLabsConfigured) return;
+    let active = true;
+    authedFetch('/api/voices')
+      .then((vr) => (vr.ok ? vr.json() : null))
+      .then(
+        (
+          vd: {
+            voices?: Array<{ id: string; name: string; category?: string; accent?: string; gender?: string }>;
+          } | null
+        ) => {
+          if (!active || !vd || !Array.isArray(vd.voices) || vd.voices.length === 0) return;
+          setVoiceOptions(vd.voices);
+          const preferred =
+            vd.voices.find((v) => /sarah|rachel|aria|bella|female/i.test(`${v.name} ${v.gender || ''}`)) ||
+            vd.voices[0];
+          setSelectedVoiceId(preferred.id);
+        }
+      )
+      .catch(() => {
+        // Keep default voice id on server
+      });
+    return () => {
+      active = false;
+    };
+  }, [accessAllowed, elevenLabsConfigured]);
 
   useEffect(() => {
     const cache = audioCacheRef.current;
@@ -514,7 +578,7 @@ export default function App() {
 
       void (async () => {
         try {
-          const response = await fetch('/api/tts', {
+          const response = await authedFetch('/api/tts', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -792,7 +856,7 @@ export default function App() {
           content: idx === arr.length - 1 && m.role === 'user' ? promptToSend : m.content,
         }));
 
-        const res = await fetch('/api/chat', {
+        const res = await authedFetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1072,12 +1136,17 @@ export default function App() {
 
   const handleGoogleSignIn = async () => {
     setAuthBusy(true);
+    setAuthError(null);
     setSyncNotice(null);
     try {
       await signInWithGoogle();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
-      setSyncNotice(msg);
+      const friendly = /popup-closed-by-user/i.test(msg)
+        ? 'Sign-in popup was closed before completing login.'
+        : msg;
+      setAuthError(friendly);
+      setSyncNotice(friendly);
     } finally {
       setAuthBusy(false);
     }
@@ -1085,9 +1154,32 @@ export default function App() {
 
   const handleGoogleSignOut = async () => {
     setAuthBusy(true);
+    talkLoopActiveRef.current = false;
+    silenceRetriesRef.current = 0;
+    if (autoMicTimerRef.current) {
+      window.clearTimeout(autoMicTimerRef.current);
+      autoMicTimerRef.current = 0;
+    }
+    stopSpeech();
+    stopReveal();
+    stopScreenShare();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+    setAssistantMode('chat');
+    setVoiceOptions([]);
+    setSelectedVoiceId('');
+    setAccessAllowed(false);
+    setAuthError(null);
     try {
       await signOutUser();
-      setSyncNotice('Signed out. Local memory remains available on this device.');
+      setSyncNotice(null);
     } finally {
       setAuthBusy(false);
     }
@@ -1202,6 +1294,17 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  if (!authReady || authChecking || !user || !accessAllowed) {
+    return (
+      <AuthGate
+        loading={!authReady || authChecking}
+        busy={authBusy}
+        error={authError}
+        onSignIn={() => void handleGoogleSignIn()}
+      />
+    );
+  }
+
   return (
     <div
       id="top"
@@ -1219,6 +1322,8 @@ export default function App() {
         isThinking={isThinking}
         modelName={activeModel}
         sessionStartMs={sessionStartMs}
+        onSignOut={() => void handleGoogleSignOut()}
+        authBusy={authBusy}
       />
 
       {/* Main 3-Column Workstation Grid matching reference exactly */}

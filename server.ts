@@ -4,6 +4,7 @@ import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { requireAllowedUser } from './server/firebaseAuth';
 import {
   NVIDIA_CHAT_URL,
   NVIDIA_DECISION_MODEL,
@@ -692,7 +693,15 @@ function getPreferredVoiceId(input?: unknown): string {
     });
   });
 
-  app.get('/api/voices', async (_req: Request, res: Response) => {
+  app.get('/api/auth/me', requireAllowedUser, (req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      uid: req.authUser?.uid,
+      email: req.authUser?.email,
+    });
+  });
+
+  app.get('/api/voices', requireAllowedUser, async (_req: Request, res: Response) => {
     const apiKey = getElevenLabsApiKey();
     if (!apiKey) {
       res.json({ configured: false, voices: [] });
@@ -749,7 +758,7 @@ function getPreferredVoiceId(input?: unknown): string {
     }
   });
 
-  app.post('/api/tts', async (req: Request, res: Response) => {
+  app.post('/api/tts', requireAllowedUser, async (req: Request, res: Response) => {
     const apiKey = getElevenLabsApiKey();
     if (!apiKey) {
       res.status(503).json({
@@ -827,7 +836,7 @@ function getPreferredVoiceId(input?: unknown): string {
     });
   });
 
-  app.get('/api/test-nvidia', async (_req: Request, res: Response) => {
+  app.get('/api/test-nvidia', requireAllowedUser, async (_req: Request, res: Response) => {
     const apiKey = getNvidiaApiKey();
     if (!apiKey) {
       res.json({
@@ -948,7 +957,7 @@ function getPreferredVoiceId(input?: unknown): string {
     });
   });
 
-  app.post('/api/decision', async (req: Request, res: Response) => {
+  app.post('/api/decision', requireAllowedUser, async (req: Request, res: Response) => {
     const body = req.body as Record<string, unknown> | undefined;
     const rawState = typeof body?.state === 'string' ? body.state.trim() : '';
 
@@ -971,7 +980,7 @@ function getPreferredVoiceId(input?: unknown): string {
     }
   });
 
-  app.post('/api/chat', async (req: Request, res: Response) => {
+  app.post('/api/chat', requireAllowedUser, async (req: Request, res: Response) => {
     const body = req.body as Record<string, unknown> | undefined;
     const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
 

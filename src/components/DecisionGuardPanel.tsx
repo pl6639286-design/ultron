@@ -1,5 +1,6 @@
 import { ShieldCheck, ShieldAlert, Play, ChevronDown, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
+import { authedFetch } from '../lib/firebase';
 import {
   DECISION_PRESETS,
   NVIDIA_DECISION_MODEL,
@@ -44,7 +45,7 @@ export function DecisionGuardPanel({ configured, onDecisionResult }: DecisionGua
     setError(null);
 
     try {
-      const response = await fetch('/api/decision', {
+      const response = await authedFetch('/api/decision', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -1,3 +1,4 @@
+import { LogOut } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 interface UltronHeaderProps {
@@ -8,6 +9,8 @@ interface UltronHeaderProps {
   isThinking: boolean;
   modelName: string;
   sessionStartMs: number;
+  onSignOut?: () => void;
+  authBusy?: boolean;
 }
 
 function formatIstClock(now: Date): string {
@@ -49,6 +52,8 @@ export function UltronHeader({
   isThinking,
   modelName,
   sessionStartMs,
+  onSignOut,
+  authBusy,
 }: UltronHeaderProps) {
   const [now, setNow] = useState(() => new Date());
 
@@ -131,19 +136,32 @@ export function UltronHeader({
           </span>
         </div>
 
-        {/* Right: Real API Status Strip */}
-        <div className="hidden sm:flex items-center gap-2 font-mono text-[10px] tracking-[0.06em] text-[#cbd5e1] shrink-0 whitespace-nowrap tabular-nums">
-          <span>
+        {/* Right: Real API Status Strip + Sign Out */}
+        <div className="flex items-center gap-2 font-mono text-[10px] tracking-[0.06em] text-[#cbd5e1] shrink-0 whitespace-nowrap tabular-nums">
+          <span className="hidden sm:inline">
             AI: <strong className={configured ? 'text-[#f8fafc]' : 'text-[#fca5a5]'}>{configured ? 'LIVE' : 'OFF'}</strong>
           </span>
-          <span className="text-[#475569]">|</span>
+          <span className="hidden sm:inline text-[#475569]">|</span>
           <span className="hidden md:inline">
             TTS: <strong className={elevenLabsConfigured ? 'text-[#f8fafc]' : 'text-[#94a3b8]'}>{elevenLabsConfigured ? 'READY' : 'OFF'}</strong>
           </span>
           <span className="hidden md:inline text-[#475569]">|</span>
-          <span className={isThinking ? 'text-[#fbbf24] font-semibold' : 'text-[#4ade80] font-semibold'}>
+          <span className={`hidden sm:inline ${isThinking ? 'text-[#fbbf24] font-semibold' : 'text-[#4ade80] font-semibold'}`}>
             {isThinking ? 'ACTIVE' : 'ONLINE'}
           </span>
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              disabled={authBusy}
+              title="Lock workstation & sign out"
+              aria-label="Sign out and lock workstation"
+              className="ml-1 inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono tracking-wider text-[#fecaca] bg-[#ef4444]/15 hover:bg-[#ef4444]/30 border border-[#ef4444]/50 disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3 h-3" aria-hidden="true" />
+              <span className="hidden md:inline">LOCK</span>
+            </button>
+          )}
         </div>
       </div>
 

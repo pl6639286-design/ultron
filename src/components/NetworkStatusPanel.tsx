@@ -1,5 +1,6 @@
 import { RefreshCw, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { authedFetch } from '../lib/firebase';
 
 interface DiagResult {
   ok: boolean;
@@ -33,8 +34,12 @@ export function NetworkStatusPanel({ elevenLabsConfigured, onClose }: NetworkSta
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/test-nvidia');
-      const data = (await res.json()) as DiagResult;
+      const res = await authedFetch('/api/test-nvidia');
+      const data = (await res.json()) as DiagResult & { error?: string };
+      if (!res.ok) {
+        setError(data.error || `API check failed (${res.status}).`);
+        return;
+      }
       setResult(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to run API check.');
