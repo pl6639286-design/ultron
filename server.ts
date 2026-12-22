@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
@@ -45,74 +44,6 @@ REAL-TIME LIVE VOICE CALL MODE IS ACTIVE:
 
 function getNvidiaApiKey(): string {
   return (process.env.NVIDIA_API_KEY || '').trim();
-}
-
-function getGeminiApiKey(): string {
-  return (process.env.GEMINI_API_KEY || '').trim();
-}
-
-let geminiClient: GoogleGenAI | null = null;
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) return null;
-  if (!geminiClient) {
-    geminiClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-  }
-  return geminiClient;
-}
-
-async function callGeminiScreenVision(
-  question: string,
-  screenImageDataUrl: string,
-  memories: string[] = [],
-  recentMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [],
-  talkMode = false
-): Promise<string | null> {
-  const ai = getGeminiClient();
-  if (!ai) return null;
-
-  const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(
-    screenImageDataUrl
-  );
-  if (!match) return null;
-  const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
-  const base64Data = match[2];
-
-  const memoryBlock =
-    memories.length > 0
-      ? `\nLong-term user memory (use naturally when relevant):\n- ${memories.join('\n- ')}`
-      : '';
-  const historyBlock =
-    recentMessages.length > 1
-      ? `\nRecent conversation context:\n${recentMessages
-          .slice(-8, -1)
-          .map((m) => `${m.role === 'user' ? 'User' : 'ULTRON'}: ${m.content.slice(0, 300)}`)
-          .join('\n')}`
-      : '';
-
-  const interaction = await ai.interactions.create({
-    model: 'gemini-helium',
-    system_instruction: `${SYSTEM_PROMPT}${talkMode ? TALK_MODE_ADDON : ''}${memoryBlock}${historyBlock}`,
-    input: [
-      {
-        type: 'image',
-        mime_type: mimeType,
-        data: base64Data,
-      },
-      {
-        type: 'text',
-        text: `${question}\n(This is a live capture of the user's screen. Describe clearly what is visible and help directly.)`,
-      },
-    ],
-    generation_config: { thinking_level: 'low' },
-    store: false,
-  });
-
-  const text = (interaction.output_text || '').trim();
-  return text || null;
 }
 
 function getDefaultChatModel(): string {
@@ -524,7 +455,7 @@ async function callNvidiaChat(
   if (!apiKey) {
     return {
       reply: screenImage
-        ? 'Live screen analysis needs NVIDIA_API_KEY configured in Secrets.'
+        ? 'Live screen analysis needs NVIDIA_API_KEY configured in Environment Variables / Secrets.'
         : buildDemoChatReply(lastUser, decision),
       mode: 'demo',
       model: preferredModel,
@@ -586,7 +517,7 @@ async function callNvidiaChat(
     tried.push(`${candidate}:${attempt.status}`);
     lastError = `NVIDIA Chat API (${candidate}) returned ${attempt.status}: ${attempt.errText}`;
     if (attempt.status === 401 || attempt.status === 403) {
-      throw new Error('NVIDIA_API_KEY was rejected (401/403). Check the key in Secrets.');
+      throw new Error('NVIDIA_API_KEY was rejected (401/403). Check the key in Environment Variables / Secrets.');
     }
     if (
       isDegradedOrUnavailable(attempt.errText, attempt.status) ||
@@ -631,33 +562,9 @@ async function callNvidiaChat(
     lastError = `NVIDIA Chat API (${liveId}) returned ${attempt.status}: ${attempt.errText}`;
   }
 
-  // If screenImage was sent and NVIDIA VL is unavailable (e.g., 503 content safety screening),
-  // fall back seamlessly to server-side Gemini Vision (gemini-helium via Interactions API).
-  if (screenImage) {
-    try {
-      const visionReply = await callGeminiScreenVision(
-        lastUser,
-        screenImage,
-        memories,
-        messages,
-        talkMode
-      );
-      if (visionReply) {
-        return {
-          reply: visionReply,
-          mode: 'live',
-          model: preferredModel,
-        };
-      }
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Vision analysis failed';
-      throw new Error(`Screen vision unavailable right now: ${errMsg}`);
-    }
-  }
-
   throw new Error(
     screenImage
-      ? `No active vision model could analyze the screen right now. Tried: ${tried.join(', ') || 'none'}`
+      ? `No active NVIDIA vision model could analyze the screen right now. Tried: ${tried.join(', ') || 'none'}`
       : lastError || 'No active NVIDIA chat model responded.'
   );
 }
@@ -692,7 +599,7 @@ function getPreferredVoiceId(input?: unknown): string {
       ok: true,
       configured,
       elevenLabsConfigured: Boolean(getElevenLabsApiKey()),
-      screenVisionConfigured: Boolean(configured || getGeminiApiKey()),
+      screenVisionConfigured: configured,
       decisionModel: NVIDIA_DECISION_MODEL,
       chatModel: getDefaultChatModel(),
     });

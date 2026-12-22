@@ -63,7 +63,15 @@ interface SpeechRecognitionInstance {
   lang: string;
   interimResults: boolean;
   continuous: boolean;
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onresult:
+    | ((event: {
+        results: ArrayLike<
+          ArrayLike<{ transcript: string }> & {
+            isFinal?: boolean;
+          }
+        >;
+      }) => void)
+    | null;
   onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
@@ -174,6 +182,7 @@ export default function App() {
   const talkLoopActiveRef = useRef(false);
   const autoMicTimerRef = useRef<number>(0);
   const silenceRetriesRef = useRef(0);
+  const lastVoiceRef = useRef<{ text: string; atMs: number }>({ text: '', atMs: 0 });
   const startMicRef = useRef<() => void>(() => undefined);
   const sendMessageRef = useRef<(text: string, options?: { forceScreen?: boolean }) => Promise<void>>(
     async () => undefined
@@ -990,20 +999,93 @@ export default function App() {
       rec.lang = 'en-IN';
       rec.interimResults = false;
       rec.continuous = false;
+      let submitted = false;
+      let pendingTranscript = '';
+      let flushTimer = 0;
 
-      rec.onresult = (event) => {
-        const transcript = event.results?.[0]?.[0]?.transcript?.trim();
-        if (transcript) {
-          silenceRetriesRef.current = 0;
-          audioLevelRef.current = 0;
-          setIsListening(false);
-          recognitionRef.current = null;
-          void sendMessageRef.current(transcript);
+      const clearFlushTimer = () => {
+        if (flushTimer) {
+          window.clearTimeout(flushTimer);
+          flushTimer = 0;
         }
       };
-      rec.onerror = (event) => {
+
+      const submitPending = () => {
+        clearFlushTimer();
+        if (submitted) return;
+        const transcript = pendingTranscript.replace(/\s+/g, ' ').trim();
+        pendingTranscript = '';
+        if (!transcript) return;
+
+        const nowMs = Date.now();
+        const normalized = transcript.toLowerCase();
+        if (
+          normalized === lastVoiceRef.current.text &&
+          nowMs - lastVoiceRef.current.atMs < 3500
+        ) {
+          return;
+        }
+
+        submitted = true;
+        lastVoiceRef.current = { text: normalized, atMs: nowMs };
+        silenceRetriesRef.current = 0;
+        audioLevelRef.current = 0;
         setIsListening(false);
         recognitionRef.current = null;
+        try {
+          rec.stop();
+        } catch {
+          // ignore
+        }
+        void sendMessageRef.current(transcript);
+      };
+
+      rec.onresult = (event) => {
+        if (submitted) return;
+        const results = event.results;
+        if (!results || results.length === 0) return;
+
+        // Build best transcript from final results (mobile Chrome may fire cumulative chunks)
+        const parts: string[] = [];
+        let hasFinal = false;
+        for (let i = 0; i < results.length; i += 1) {
+          const item = results[i];
+          const piece = item?.[0]?.transcript?.trim();
+          if (!piece) continue;
+          if (item?.isFinal !== false) {
+            hasFinal = true;
+            // On Android Chrome, later results often contain the full cumulative phrase
+            if (parts.length > 0 && piece.toLowerCase().startsWith(parts[parts.length - 1].toLowerCase())) {
+              parts[parts.length - 1] = piece;
+            } else if (!parts.some((p) => p.toLowerCase() === piece.toLowerCase())) {
+              parts.push(piece);
+            }
+          }
+        }
+        if (!hasFinal || parts.length === 0) return;
+
+        const nextText = parts.join(' ').replace(/\s+/g, ' ').trim();
+        if (!nextText) return;
+        if (
+          !pendingTranscript ||
+          nextText.length >= pendingTranscript.length ||
+          !pendingTranscript.toLowerCase().startsWith(nextText.toLowerCase())
+        ) {
+          pendingTranscript = nextText;
+        }
+        setSubtitle(`Heard: "${pendingTranscript}"`);
+        clearFlushTimer();
+        flushTimer = window.setTimeout(submitPending, 850);
+      };
+      rec.onerror = (event) => {
+        clearFlushTimer();
+        setIsListening(false);
+        recognitionRef.current = null;
+        if (submitted) return;
+        if (pendingTranscript.trim()) {
+          submitPending();
+          return;
+        }
         if (event.error === 'no-speech' && talkLoopActiveRef.current && silenceRetriesRef.current < 3) {
           silenceRetriesRef.current += 1;
           autoMicTimerRef.current = window.setTimeout(() => {
@@ -1023,6 +1105,11 @@ export default function App() {
         }
       };
       rec.onend = () => {
+        if (!submitted && pendingTranscript.trim()) {
+          submitPending();
+          return;
+        }
+        clearFlushTimer();
         setIsListening(false);
         audioLevelRef.current = 0;
         recognitionRef.current = null;
