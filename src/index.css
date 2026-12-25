@@ -9,15 +9,15 @@
 
 :root {
   color-scheme: dark;
-  --canvas: #06070a;
-  --panel: rgba(13, 16, 22, 0.92);
-  --panel-header: rgba(20, 24, 32, 0.96);
+  --canvas: #050507;
+  --panel: rgba(14, 7, 9, 0.78);
+  --panel-strong: rgba(12, 6, 8, 0.9);
   --crimson: #ef4444;
-  --crimson-bright: #ff4545;
+  --crimson-bright: #ff4a4a;
+  --crimson-soft: #fca5a5;
   --crimson-glow: rgba(239, 68, 68, 0.45);
-  --crimson-dim: rgba(239, 68, 68, 0.16);
-  --border-slate: rgba(148, 163, 184, 0.22);
-  --ink: #eef2f6;
+  --border-crimson: rgba(239, 68, 68, 0.42);
+  --ink: #f4f6f9;
   --ink-muted: #94a3b8;
 }
 
@@ -30,42 +30,64 @@ body,
   font-family: var(--font-sans);
 }
 
-/* Subtle dark carbon/dot micro-grid backdrop matching the workstation reference */
+/* Fallback carbon grid used when backdrop layers fade */
 .ultron-grid-bg {
-  background-color: #06070a;
+  background-color: #050507;
   background-image:
-    radial-gradient(circle at 38% 50%, rgba(220, 38, 38, 0.14) 0%, rgba(127, 29, 29, 0.05) 28%, rgba(6, 7, 10, 0) 60%),
-    radial-gradient(rgba(148, 163, 184, 0.09) 1px, transparent 1px),
-    linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
+    radial-gradient(circle at 50% 62%, rgba(220, 38, 38, 0.2) 0%, rgba(127, 29, 29, 0.06) 32%, rgba(5, 5, 7, 0) 64%),
+    radial-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(to right, rgba(255, 74, 74, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 74, 74, 0.025) 1px, transparent 1px);
   background-size: 100% 100%, 24px 24px, 72px 72px, 72px 72px;
 }
 
-.hud-panel {
+.holo-card {
   position: relative;
-  background: linear-gradient(180deg, rgba(16, 19, 26, 0.94) 0%, rgba(9, 11, 15, 0.96) 100%);
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 8px 24px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(180deg, rgba(20, 8, 10, 0.78) 0%, rgba(9, 5, 7, 0.86) 100%);
+  border: 1px solid rgba(239, 68, 68, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 110, 110, 0.14),
+    0 10px 28px rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(10px);
 }
 
-.hud-panel::before {
+.holo-card::before {
   content: '';
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  height: 2px;
-  background: linear-gradient(90deg, rgba(239, 68, 68, 0.95) 0%, rgba(239, 68, 68, 0.28) 55%, rgba(148, 163, 184, 0.18) 100%);
+  height: 1px;
+  background: linear-gradient(90deg, rgba(255, 74, 74, 0.9) 0%, rgba(255, 74, 74, 0.22) 60%, transparent 100%);
   pointer-events: none;
+}
+
+.hud-panel {
+  position: relative;
+  background: linear-gradient(180deg, rgba(16, 10, 12, 0.88) 0%, rgba(9, 6, 8, 0.94) 100%);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 8px 26px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(10px);
 }
 
 .hud-terminal {
   position: relative;
-  background: linear-gradient(180deg, rgba(18, 9, 11, 0.9) 0%, rgba(10, 7, 9, 0.95) 100%);
-  border: 1px solid rgba(239, 68, 68, 0.62);
+  background: linear-gradient(180deg, rgba(22, 8, 10, 0.78) 0%, rgba(10, 5, 7, 0.86) 100%);
+  border: 1px solid rgba(255, 74, 74, 0.58);
   box-shadow:
-    0 0 26px rgba(239, 68, 68, 0.16),
-    inset 0 0 28px rgba(239, 68, 68, 0.06);
+    0 0 36px rgba(239, 68, 68, 0.18),
+    inset 0 0 32px rgba(239, 68, 68, 0.08);
+  backdrop-filter: blur(12px);
+}
+
+.research-terminal {
+  position: relative;
+  background: linear-gradient(180deg, rgba(26, 7, 10, 0.66) 0%, rgba(11, 4, 6, 0.76) 100%);
+  border: 1px solid rgba(255, 86, 86, 0.52);
+  box-shadow:
+    0 0 44px rgba(239, 68, 68, 0.22),
+    inset 0 0 28px rgba(239, 68, 68, 0.1);
+  backdrop-filter: blur(10px);
 }
 
 .hud-corner-brackets {
@@ -78,33 +100,50 @@ body,
   position: absolute;
   width: 14px;
   height: 14px;
-  border-color: #ff4545;
+  border-color: #ff4a4a;
   pointer-events: none;
+  z-index: 2;
 }
 
 .hud-corner-brackets::before {
   top: -1px;
   left: -1px;
-  border-top: 2px solid #ff4545;
-  border-left: 2px solid #ff4545;
+  border-top: 2px solid #ff4a4a;
+  border-left: 2px solid #ff4a4a;
 }
 
 .hud-corner-brackets::after {
   bottom: -1px;
   right: -1px;
-  border-bottom: 2px solid #ff4545;
-  border-right: 2px solid #ff4545;
+  border-bottom: 2px solid #ff4a4a;
+  border-right: 2px solid #ff4a4a;
 }
 
-.hud-top-bar {
-  background: linear-gradient(180deg, rgba(24, 28, 36, 0.98) 0%, rgba(12, 15, 20, 0.98) 100%);
-  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-  box-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+.hud-top-ribbon {
+  background: linear-gradient(180deg, rgba(44, 12, 15, 0.94) 0%, rgba(16, 6, 8, 0.88) 100%);
+  border-bottom: 1px solid rgba(239, 68, 68, 0.42);
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.55);
 }
 
 .hud-bottom-bar {
-  background: linear-gradient(0deg, rgba(16, 19, 25, 0.98) 0%, rgba(10, 12, 16, 0.96) 100%);
-  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  background: linear-gradient(0deg, rgba(16, 7, 9, 0.95) 0%, rgba(10, 5, 7, 0.88) 100%);
+  border-top: 1px solid rgba(239, 68, 68, 0.32);
+  backdrop-filter: blur(12px);
+}
+
+.research-arc-btn {
+  background: radial-gradient(circle at 50% 25%, rgba(185, 28, 28, 0.34), rgba(18, 6, 8, 0.9) 75%);
+  border: 1px solid rgba(255, 92, 92, 0.62);
+  box-shadow:
+    0 0 18px rgba(239, 68, 68, 0.24),
+    inset 0 1px 0 rgba(255, 160, 160, 0.22);
+}
+
+.research-arc-btn:hover {
+  border-color: rgba(255, 130, 130, 0.9);
+  box-shadow:
+    0 0 26px rgba(239, 68, 68, 0.38),
+    inset 0 1px 0 rgba(255, 180, 180, 0.35);
 }
 
 .font-display {
@@ -140,9 +179,18 @@ body,
   }
 }
 
+@keyframes holoFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
 @keyframes waveBar {
   0%, 100% {
-    transform: scaleY(0.35);
+    transform: scaleY(0.32);
   }
   50% {
     transform: scaleY(1);
@@ -161,6 +209,203 @@ body,
   animation: corePulse 3.4s ease-in-out infinite;
 }
 
+.animate-holo-float {
+  animation: holoFloat 5s ease-in-out infinite;
+}
+
+@keyframes projectorSweep {
+  0% {
+    background-position: 0 0, 0 -100%;
+  }
+  100% {
+    background-position: 0 0, 0 200%;
+  }
+}
+
+@keyframes beamPulse {
+  0%, 100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes holoProjectUp {
+  0% {
+    opacity: 0;
+    transform: perspective(1100px) translateY(58px) scaleY(0.18) scaleX(0.45);
+    filter: brightness(2.2) blur(4px);
+  }
+  58% {
+    opacity: 0.96;
+    transform: perspective(1100px) translateY(-5px) scaleY(1.02) scaleX(1.01);
+    filter: brightness(1.18) blur(0px);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1100px) translateY(0px) scaleY(1) scaleX(1);
+    filter: brightness(1) blur(0px);
+  }
+}
+
+@keyframes holoProjectSlideSide {
+  0% {
+    opacity: 0;
+    transform: perspective(1100px) translateX(-28px) translateY(28px) scale(0.82);
+    filter: brightness(1.9) blur(3px);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1100px) translateX(0) translateY(0) scale(1);
+    filter: brightness(1) blur(0px);
+  }
+}
+
+@keyframes holoBeamIgnite {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.05) scaleX(0.35);
+  }
+  65% {
+    opacity: 1;
+    transform: scaleY(1.05) scaleX(1.02);
+  }
+  100% {
+    opacity: 0.92;
+    transform: scaleY(1) scaleX(1);
+  }
+}
+
+/* Volumetric holographic projector cone & comfortable rounded projected glass */
+.holo-projector-stage {
+  perspective: 1200px;
+}
+
+.holo-projected-shell {
+  position: relative;
+  transform-origin: 50% 100%;
+  animation: holoProjectUp 0.56s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.holo-projected-shell-side {
+  position: relative;
+  transform-origin: 0% 85%;
+  animation: holoProjectSlideSide 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Remove harsh rigid square borders inside projected mode: soft comfortable rounded glass */
+.holo-projected-shell > div > section,
+.holo-projected-shell-side > div > section {
+  position: relative;
+  border-radius: 20px !important;
+  background: linear-gradient(
+    180deg,
+    rgba(22, 7, 10, 0.62) 0%,
+    rgba(13, 5, 7, 0.52) 65%,
+    rgba(239, 68, 68, 0.14) 100%
+  ) !important;
+  border: 1px solid rgba(255, 110, 110, 0.36) !important;
+  border-bottom: 1px solid rgba(255, 150, 150, 0.72) !important;
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.45),
+    0 0 28px rgba(239, 68, 68, 0.18),
+    inset 0 -14px 28px rgba(255, 74, 74, 0.14) !important;
+  backdrop-filter: blur(12px) saturate(1.18) !important;
+}
+
+/* Hide rigid square corner brackets when rendered as soft rounded projection */
+.holo-projected-shell > div > section::before,
+.holo-projected-shell > div > section::after,
+.holo-projected-shell-side > div > section::before,
+.holo-projected-shell-side > div > section::after {
+  display: none !important;
+}
+
+/* Distinct subtle tint for automation vs chat vs voice */
+.holo-variant-automation > div > section {
+  border-color: rgba(251, 146, 60, 0.42) !important;
+  border-bottom-color: rgba(253, 186, 116, 0.78) !important;
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.45),
+    0 0 30px rgba(249, 115, 22, 0.18),
+    inset 0 -14px 28px rgba(251, 146, 60, 0.14) !important;
+}
+
+.holo-variant-voice > div > section {
+  border-color: rgba(74, 222, 128, 0.35) !important;
+  border-bottom-color: rgba(134, 239, 172, 0.65) !important;
+  box-shadow:
+    0 18px 40px rgba(0, 0, 0, 0.42),
+    0 0 26px rgba(74, 222, 128, 0.14),
+    inset 0 -12px 24px rgba(74, 222, 128, 0.1) !important;
+}
+
+.holo-scanlines {
+  border-radius: 20px;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 110, 110, 0.03) 0px,
+      rgba(255, 110, 110, 0.03) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    linear-gradient(
+      180deg,
+      transparent 0%,
+      rgba(255, 130, 130, 0.1) 48%,
+      transparent 54%
+    );
+  background-size: 100% 5px, 100% 200%;
+  animation: projectorSweep 6.8s linear infinite;
+}
+
+.holo-projector-beam {
+  transform-origin: 50% 100%;
+  background: linear-gradient(
+    to top,
+    rgba(255, 86, 86, 0.42) 0%,
+    rgba(239, 68, 68, 0.18) 42%,
+    rgba(239, 68, 68, 0.05) 82%,
+    rgba(239, 68, 68, 0) 100%
+  );
+  clip-path: polygon(0% 0%, 100% 0%, 60% 100%, 40% 100%);
+  animation: holoBeamIgnite 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards, beamPulse 3.8s ease-in-out 0.5s infinite;
+}
+
+.holo-emitter-base {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(255, 224, 224, 0.88) 0%,
+    rgba(255, 74, 74, 0.65) 38%,
+    rgba(239, 68, 68, 0.16) 70%,
+    transparent 100%
+  );
+}
+
+/* Custom crimson slider styling */
+input[type='range'].ultron-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(239, 68, 68, 0.24);
+  outline: none;
+}
+
+input[type='range'].ultron-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #ff4a4a;
+  border: 2px solid #ffe4e6;
+  box-shadow: 0 0 10px rgba(255, 74, 74, 0.75);
+  cursor: pointer;
+}
+
 /* Custom sleek crimson-tinted scrollbar */
 ::-webkit-scrollbar {
   width: 5px;
@@ -172,12 +417,12 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(239, 68, 68, 0.32);
+  background: rgba(239, 68, 68, 0.36);
   border-radius: 2px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(239, 68, 68, 0.56);
+  background: rgba(239, 68, 68, 0.62);
 }
 
 @media (prefers-reduced-motion: reduce) {

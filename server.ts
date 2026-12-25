@@ -3,7 +3,15 @@ import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GoogleGenAI } from '@google/genai';
 import { requireAllowedUser } from './server/firebaseAuth.js';
+import {
+  parseAutomationCommand,
+  sanitizeSafeHttpUrl,
+  type AutomationAction,
+  type AutomationActionType,
+  type AutomationPlan,
+} from './src/lib/automation.js';
 import {
   NVIDIA_CHAT_URL,
   NVIDIA_DECISION_MODEL,
@@ -42,8 +50,298 @@ REAL-TIME LIVE VOICE CALL MODE IS ACTIVE:
 - Do NOT use markdown symbols, bullet points, asterisks, emojis, or URLs so your reply sounds crisp and lifelike when spoken aloud.
 - Keep normal back-and-forth talk short and conversational (1-3 spoken sentences), unless the user specifically asks for more lines or a detailed explanation.`;
 
+const RESEARCH_MODE_ADDON = `
+RESEARCH MODE // DEEP COGNITIVE OVERDRIVE IS ACTIVE:
+- Think rigorously and structure your answer like a senior principal scientist & systems architect.
+- Break down hypotheses, quantitative trade-offs, edge cases, verification steps, and concrete recommendations clearly.
+- Keep formatting clean and scannable with concise section headers and bullet points (unless live voice call mode is active).`;
+
+const GEMINI_DEFAULT_MODEL = 'gemini-helium' as const;
+
+function sanitizeApiKey(raw?: string): string {
+  return (raw || '')
+    .trim()
+    .replace(/^Bearer\s+/i, '')
+    .replace(/^["']+|["']+$/g, '')
+    .trim();
+}
+
 function getNvidiaApiKey(): string {
-  return (process.env.NVIDIA_API_KEY || '').trim();
+  return sanitizeApiKey(process.env.NVIDIA_API_KEY);
+}
+
+function getGeminiApiKey(): string {
+  return sanitizeApiKey(process.env.GEMINI_API_KEY);
+}
+
+function createGeminiClient(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: { 'User-Agent': 'aistudio-build' },
+    },
+  });
+}
+
+function parseDataUrlImage(dataUrl: string): { mime_type: string; data: string } | null {
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) return null;
+  const mime = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+  return { mime_type: mime, data: match[2] };
+}
+
+function extractInteractionText(interaction: unknown): string {
+  if (!interaction || typeof interaction !== 'object') return '';
+  const rec = interaction as {
+    output_text?: unknown;
+    steps?: unknown;
+    outputs?: unknown;
+  };
+  if (typeof rec.output_text === 'string' && rec.output_text.trim()) {
+    return rec.output_text.trim();
+  }
+  const parts: string[] = [];
+  if (Array.isArray(rec.steps)) {
+    for (const step of rec.steps) {
+      if (!step || typeof step !== 'object') continue;
+      const st = step as { type?: unknown; content?: unknown; text?: unknown };
+      if (st.type === 'model_output' && Array.isArray(st.content)) {
+        for (const block of st.content) {
+          if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text') {
+            const txt = (block as { text?: unknown }).text;
+            if (typeof txt === 'string' && txt.trim()) parts.push(txt.trim());
+          }
+        }
+      } else if (st.type === 'text' && typeof st.text === 'string' && st.text.trim()) {
+        parts.push(st.text.trim());
+      }
+    }
+  }
+  if (parts.length > 0) return parts.join('\n').trim();
+  if (Array.isArray(rec.outputs)) {
+    for (const out of rec.outputs) {
+      if (out && typeof out === 'object' && (out as { type?: unknown }).type === 'text') {
+        const txt = (out as { text?: unknown }).text;
+        if (typeof txt === 'string' && txt.trim()) parts.push(txt.trim());
+      }
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+async function callGeminiChat(
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+  decision: ParsedDecisionSummary,
+  apiKey: string,
+  memories: string[] = [],
+  screenImage?: string,
+  talkMode = false,
+  researchMode = false,
+  thinkingLevel: 'minimal' | 'low' | 'medium' | 'high' = 'low'
+): Promise<{ reply: string; mode: 'live'; model: string; provider: 'gemini'; notice?: string }> {
+  const ai = createGeminiClient(apiKey);
+  const memoryBlock =
+    memories.length > 0
+      ? `\nLong-term user memory (use naturally when relevant):\n- ${memories.join('\n- ')}`
+      : '';
+  const safetyBlock =
+    decision.verdict === 'safe'
+      ? `Background safety check: safe_to_run=true (${(decision.probability * 100).toFixed(1)}%), tone=${decision.tone}.`
+      : `Background safety check: safe_to_run=false (${(decision.probability * 100).toFixed(1)}% confidence, verdict=${decision.verdict}). Gently advise confirmation before risky actions.`;
+
+  const systemInstruction = [
+    SYSTEM_PROMPT,
+    researchMode ? RESEARCH_MODE_ADDON : '',
+    talkMode ? TALK_MODE_ADDON : '',
+    safetyBlock,
+    memoryBlock,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const historyLines = messages.slice(0, -1).map((m) => `${m.role === 'user' ? 'USER' : 'ULTRON'}: ${m.content}`);
+  const lastUser = messages[messages.length - 1]?.content || '';
+  const promptText =
+    historyLines.length > 0
+      ? `Conversation so far:\n${historyLines.join('\n')}\n\nLatest user message:\n${lastUser}`
+      : lastUser;
+
+  const parsedImg = screenImage ? parseDataUrlImage(screenImage) : null;
+  const inputPayload = parsedImg
+    ? [
+        {
+          type: 'text' as const,
+          text: `${promptText}\n\n(A live screenshot of the user's screen is attached. Inspect it accurately and help directly.)`,
+        },
+        {
+          type: 'image' as const,
+          mime_type: parsedImg.mime_type,
+          data: parsedImg.data,
+        },
+      ]
+    : promptText;
+
+  const interaction = await ai.interactions.create({
+    model: GEMINI_DEFAULT_MODEL,
+    input: inputPayload,
+    system_instruction: systemInstruction,
+    store: false,
+    generation_config: {
+      thinking_level: researchMode && thinkingLevel === 'low' ? 'medium' : thinkingLevel,
+    },
+  });
+
+  const reply = extractInteractionText(interaction);
+  if (!reply) {
+    throw new Error('Gemini returned an empty response.');
+  }
+
+  return {
+    reply,
+    mode: 'live',
+    model: GEMINI_DEFAULT_MODEL,
+    provider: 'gemini',
+  };
+}
+
+const VALID_ACTION_TYPES = new Set<AutomationActionType>([
+  'open_app',
+  'open_file',
+  'open_url',
+  'click',
+  'type',
+  'hotkey',
+  'scroll',
+  'screenshot',
+]);
+
+async function callGeminiAutomationPlanner(
+  command: string,
+  apiKey: string,
+  screenImage?: string
+): Promise<AutomationPlan> {
+  const ai = createGeminiClient(apiKey);
+  const schema = {
+    type: 'object',
+    properties: {
+      summary: { type: 'string' },
+      actions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            type: {
+              type: 'string',
+              enum: ['open_app', 'open_file', 'open_url', 'click', 'type', 'hotkey', 'scroll', 'screenshot'],
+            },
+            label: { type: 'string' },
+            target: { type: 'string' },
+            text: { type: 'string' },
+            url: { type: 'string' },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            keys: { type: 'array', items: { type: 'string' } },
+            amount: { type: 'number' },
+            reason: { type: 'string' },
+          },
+          required: ['type', 'label', 'reason'],
+        },
+      },
+    },
+    required: ['summary', 'actions'],
+  };
+
+  const instructions = `You are ULTRON's desktop automation planner.
+Convert the user's English/Hindi/Hinglish request into safe, minimal structured actions.
+Allowed desktop app keys for open_app target: chrome, msedge, firefox, code, wt, explorer, notepad, calc, mspaint, taskmgr, winword, excel, powerpnt, spotify, vlc, discord, telegram, ms-settings:, whatsapp:.
+For opening a specific file, use open_file with target set to the file path/name.
+For clicking/typing on screen, use click (x, y) or type (text) — remind in reason that OS-level mouse/keyboard requires the local PC companion bridge.
+Only include http/https URLs in url. Keep actions concise (max 5).`;
+
+  const parsedImg = screenImage ? parseDataUrlImage(screenImage) : null;
+  const inputPayload = parsedImg
+    ? [
+        { type: 'text' as const, text: `User automation command: ${command}` },
+        { type: 'image' as const, mime_type: parsedImg.mime_type, data: parsedImg.data },
+      ]
+    : `User automation command: ${command}`;
+
+  const interaction = await ai.interactions.create({
+    model: GEMINI_DEFAULT_MODEL,
+    input: inputPayload,
+    system_instruction: instructions,
+    store: false,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema,
+    },
+    generation_config: {
+      thinking_level: 'low',
+    },
+  });
+
+  const rawText = extractInteractionText(interaction);
+  const parsed = JSON.parse(rawText) as {
+    summary?: string;
+    actions?: Array<Record<string, unknown>>;
+  };
+
+  const actions: AutomationAction[] = [];
+  for (const raw of (parsed.actions || []).slice(0, 5)) {
+    const rawType = String(raw.type || '') as AutomationActionType;
+    if (!VALID_ACTION_TYPES.has(rawType)) continue;
+    const safeUrl = sanitizeSafeHttpUrl(typeof raw.url === 'string' ? raw.url : undefined) || undefined;
+    const target = typeof raw.target === 'string' ? raw.target.slice(0, 260) : undefined;
+    const executionMode =
+      rawType === 'open_url'
+        ? 'browser'
+        : rawType === 'open_file'
+          ? target
+            ? 'either'
+            : 'browser'
+          : rawType === 'open_app'
+            ? safeUrl
+              ? 'either'
+              : 'local_bridge'
+            : rawType === 'screenshot'
+              ? 'either'
+              : 'local_bridge';
+
+    actions.push({
+      id: `gem-act-${actions.length + 1}`,
+      type: rawType,
+      label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 90) : rawType,
+      target,
+      text: typeof raw.text === 'string' ? raw.text.slice(0, 400) : undefined,
+      url: safeUrl,
+      x: typeof raw.x === 'number' && Number.isFinite(raw.x) ? Math.max(0, Math.min(8192, Math.round(raw.x))) : undefined,
+      y: typeof raw.y === 'number' && Number.isFinite(raw.y) ? Math.max(0, Math.min(8192, Math.round(raw.y))) : undefined,
+      keys: Array.isArray(raw.keys) ? raw.keys.map((k) => String(k).slice(0, 24)).slice(0, 4) : undefined,
+      amount:
+        typeof raw.amount === 'number' && Number.isFinite(raw.amount)
+          ? Math.max(-2000, Math.min(2000, Math.round(raw.amount)))
+          : undefined,
+      executionMode,
+      requiresConfirmation: rawType === 'click' || rawType === 'type' || rawType === 'hotkey' || Boolean(rawType === 'open_file' && target),
+      reason:
+        typeof raw.reason === 'string' && raw.reason.trim()
+          ? raw.reason.trim().slice(0, 200)
+          : 'Planned by Gemini automation engine.',
+    });
+  }
+
+  return {
+    intentDetected: actions.length > 0,
+    summary:
+      typeof parsed.summary === 'string' && parsed.summary.trim()
+        ? parsed.summary.trim().slice(0, 260)
+        : `Gemini planned ${actions.length} automation step${actions.length === 1 ? '' : 's'}.`,
+    actions,
+    needsLocalBridge: actions.some((a) => a.executionMode === 'local_bridge' || (a.executionMode === 'either' && !a.url)),
+    needsFilePicker: actions.some((a) => a.type === 'open_file' && a.executionMode === 'browser'),
+    source: 'gemini',
+  };
 }
 
 function getDefaultChatModel(): string {
@@ -516,8 +814,15 @@ async function callNvidiaChat(
     }
     tried.push(`${candidate}:${attempt.status}`);
     lastError = `NVIDIA Chat API (${candidate}) returned ${attempt.status}: ${attempt.errText}`;
-    if (attempt.status === 401 || attempt.status === 403) {
-      throw new Error('NVIDIA_API_KEY was rejected (401/403). Check the key in Environment Variables / Secrets.');
+    if (attempt.status === 401) {
+      const detail = attempt.errText.replace(/nvapi-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 140);
+      throw new Error(
+        `NVIDIA_API_KEY was rejected (401 Unauthorized${detail ? `: ${detail}` : ''}). Generate a fresh key from build.nvidia.com and update Environment Variables / Secrets.`
+      );
+    }
+    if (attempt.status === 403) {
+      modelCooldownUntil.set(candidate, Date.now() + 3 * 60_000);
+      continue;
     }
     if (
       isDegradedOrUnavailable(attempt.errText, attempt.status) ||
@@ -575,7 +880,7 @@ export function createApiApp() {
   app.use(express.json({ limit: '4mb' }));
 
 function getElevenLabsApiKey(): string {
-  return (process.env.ELEVENLABS_API_KEY || '').trim();
+  return sanitizeApiKey(process.env.ELEVENLABS_API_KEY);
 }
 
 const ELEVENLABS_BASE_URL = 'https://api.elevenlabs.io/v1';
@@ -594,14 +899,20 @@ function getPreferredVoiceId(input?: unknown): string {
 }
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    const configured = Boolean(getNvidiaApiKey());
+    res.setHeader('Cache-Control', 'no-store');
+    const nvidiaConfigured = Boolean(getNvidiaApiKey());
+    const geminiConfigured = Boolean(getGeminiApiKey());
     res.json({
       ok: true,
-      configured,
+      configured: nvidiaConfigured || geminiConfigured,
+      nvidiaConfigured,
+      geminiConfigured,
+      geminiModel: GEMINI_DEFAULT_MODEL,
       elevenLabsConfigured: Boolean(getElevenLabsApiKey()),
-      screenVisionConfigured: configured,
+      screenVisionConfigured: geminiConfigured || nvidiaConfigured,
+      screenVisionProvider: geminiConfigured ? 'gemini' : nvidiaConfigured ? 'nvidia' : 'none',
       decisionModel: NVIDIA_DECISION_MODEL,
-      chatModel: getDefaultChatModel(),
+      chatModel: geminiConfigured && !nvidiaConfigured ? GEMINI_DEFAULT_MODEL : getDefaultChatModel(),
     });
   });
 
@@ -892,6 +1203,44 @@ function getPreferredVoiceId(input?: unknown): string {
     }
   });
 
+  app.post('/api/automation/plan', requireAllowedUser, async (req: Request, res: Response) => {
+    const body = req.body as Record<string, unknown> | undefined;
+    const command = typeof body?.command === 'string' ? body.command.trim().slice(0, 1200) : '';
+    if (!command) {
+      res.status(400).json({ error: 'Please provide an automation command.' });
+      return;
+    }
+
+    const rawScreenImage = typeof body?.screenImage === 'string' ? body.screenImage.trim() : '';
+    const screenImage =
+      rawScreenImage &&
+      rawScreenImage.length <= 2_800_000 &&
+      /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(rawScreenImage)
+        ? rawScreenImage
+        : undefined;
+
+    const localPlan = parseAutomationCommand(command);
+    const geminiKey = getGeminiApiKey();
+
+    if (geminiKey && (!localPlan.intentDetected || screenImage)) {
+      try {
+        const aiPlan = await callGeminiAutomationPlanner(command, geminiKey, screenImage);
+        res.json({
+          ...aiPlan,
+          geminiUsed: true,
+        });
+        return;
+      } catch {
+        // Gracefully return deterministic local plan if Gemini is temporarily unreachable
+      }
+    }
+
+    res.json({
+      ...localPlan,
+      geminiUsed: false,
+    });
+  });
+
   app.post('/api/chat', requireAllowedUser, async (req: Request, res: Response) => {
     const body = req.body as Record<string, unknown> | undefined;
     const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
@@ -929,36 +1278,121 @@ function getPreferredVoiceId(input?: unknown): string {
         : undefined;
 
     const talkMode = body?.talkMode === true;
+    const researchMode = body?.researchMode === true;
+    const rawThinking = typeof body?.thinkingLevel === 'string' ? body.thinkingLevel : 'low';
+    const thinkingLevel: 'minimal' | 'low' | 'medium' | 'high' =
+      rawThinking === 'minimal' || rawThinking === 'medium' || rawThinking === 'high'
+        ? rawThinking
+        : 'low';
+    const providerPref =
+      body?.provider === 'gemini' || body?.provider === 'nvidia' ? body.provider : 'auto';
+
     const model = normalizeChatModel(body?.model || process.env.NVIDIA_CHAT_MODEL);
-    const apiKey = getNvidiaApiKey();
+    const nvidiaKey = getNvidiaApiKey();
+    const geminiKey = getGeminiApiKey();
 
     try {
-      // Use lightweight local tone/safety estimate during chat to save API credits;
-      // full live nemotron-3.5-decision-8b runs on demand in the Decision Guard tab.
       const decision = parseSystemOneResponse(
         buildDemoSystemOneResponse(lastUserMessage.content),
         'demo'
       );
 
-      const chatResult = await callNvidiaChat(
-        messages,
-        model,
-        decision,
-        apiKey,
-        memories,
-        screenImage,
-        talkMode
-      );
+      // 1. Explicit Gemini preference, OR live screen vision (always prefer Google AI Studio Gemini when configured), OR auto mode when NVIDIA is absent
+      if (
+        geminiKey &&
+        (providerPref === 'gemini' ||
+          (providerPref === 'auto' && (Boolean(screenImage) || !nvidiaKey)))
+      ) {
+        const gemResult = await callGeminiChat(
+          messages,
+          decision,
+          geminiKey,
+          memories,
+          screenImage,
+          talkMode,
+          researchMode,
+          thinkingLevel
+        );
+        res.json({
+          reply: gemResult.reply,
+          decision,
+          mode: gemResult.mode,
+          model: gemResult.model,
+          provider: gemResult.provider,
+          usedScreen: Boolean(screenImage),
+        });
+        return;
+      }
 
+      // 2. Try NVIDIA Nemotron when requested or available
+      if (nvidiaKey && providerPref !== 'gemini') {
+        try {
+          const chatMessages = researchMode
+            ? [
+                { role: 'assistant' as const, content: RESEARCH_MODE_ADDON.trim() },
+                ...messages,
+              ]
+            : messages;
+          const chatResult = await callNvidiaChat(
+            chatMessages,
+            model,
+            decision,
+            nvidiaKey,
+            memories,
+            screenImage,
+            talkMode
+          );
+          res.json({
+            reply: chatResult.reply,
+            decision,
+            mode: chatResult.mode,
+            model: chatResult.model,
+            provider: 'nvidia',
+            notice: chatResult.notice,
+            usedScreen: Boolean(screenImage),
+          });
+          return;
+        } catch (nvidiaErr) {
+          // Seamless fallback to Gemini if NVIDIA key returns 401/403/timeout in auto mode
+          if (geminiKey && providerPref === 'auto') {
+            const gemResult = await callGeminiChat(
+              messages,
+              decision,
+              geminiKey,
+              memories,
+              screenImage,
+              talkMode,
+              researchMode,
+              thinkingLevel
+            );
+            res.json({
+              reply: gemResult.reply,
+              decision,
+              mode: gemResult.mode,
+              model: gemResult.model,
+              provider: gemResult.provider,
+              notice: 'NVIDIA endpoint unavailable — replied via Google AI Studio (Gemini).',
+              usedScreen: Boolean(screenImage),
+            });
+            return;
+          }
+          throw nvidiaErr;
+        }
+      }
+
+      // 3. No live keys configured -> deterministic preview reply
+      const demoResult = await callNvidiaChat(messages, model, decision, '', memories, screenImage, talkMode);
       res.json({
-        reply: chatResult.reply,
+        reply: demoResult.reply,
         decision,
-        mode: chatResult.mode,
-        model: chatResult.model,
+        mode: demoResult.mode,
+        model: demoResult.model,
+        provider: 'demo',
         usedScreen: Boolean(screenImage),
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to reach NVIDIA API.';
+      const message =
+        error instanceof Error ? error.message : 'Unable to reach Gemini or NVIDIA API.';
       res.status(502).json({ error: message });
     }
   });

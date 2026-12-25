@@ -21,17 +21,9 @@ export async function signOutUser() {
 export async function authedFetch(
   input: RequestInfo | URL,
   init: RequestInit = {},
-  userOverride?: User | null
+  _userOverride?: User | null
 ): Promise<Response> {
-  const user = userOverride ?? auth.currentUser;
-  if (!user) {
-    throw new Error('Please sign in first.');
-  }
-  const token = await user.getIdToken();
-  const headers = new Headers(init.headers);
-  // Use a dedicated header so hosting proxies (e.g. Cloud Run) don't intercept Bearer tokens
-  headers.set('X-Firebase-Id-Token', token);
-  return fetch(input, { ...init, headers, cache: 'no-store' });
+  return fetch(input, { ...init, cache: 'no-store' });
 }
 
 export enum OperationType {
@@ -86,14 +78,6 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
+export function noopFirebasePing() {
+  return null;
 }
-
-void testConnection();

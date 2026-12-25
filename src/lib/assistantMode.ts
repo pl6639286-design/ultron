@@ -183,3 +183,74 @@ export function buildScreenNotSharedReply(userInput: string): string {
   if (useHinglish) return 'Boss, screen dekhne ke liye upar SHARE SCREEN dabaiye, phir main turant dekh ke madad karta hoon.';
   return 'Click Share Screen above, boss, and I will look right at your display and help.';
 }
+
+export type UiWorkspaceMode = 'core' | 'research';
+
+export interface ResearchModeCommandResult {
+  targetUiMode: UiWorkspaceMode | null;
+  isPureSwitch: boolean;
+  remainder: string;
+}
+
+const RESEARCH_ON_PATTERNS: RegExp[] = [
+  /\b(?:turn\s+on|enable|activate|start|open|switch\s+(?:to|into)|enter|go\s+(?:to|into))\s+(?:the\s+)?(?:deep\s+)?(?:research|overdrive|advanced)(?:\s+mode)?\b/gi,
+  /\b(?:deep\s+)?(?:research|overdrive)\s+mode(?:\s+(?:on|start|activate|chalu|karo|kar\s*do|mein|me|please|plz))?\b/gi,
+  /\badvanced\s+mode(?:\s+(?:on|chalu|karo|kar\s*do))?\b/gi,
+  /(?:रिसर्च|ओवरड्राइव|एडवांस)\s*मोड(?:\s*(?:ऑन|चालू|शुरू|करो|कर\s*दो|में|मे))?/g,
+];
+
+const RESEARCH_OFF_PATTERNS: RegExp[] = [
+  /\b(?:turn\s+off|disable|exit|close|leave|stop)\s+(?:the\s+)?(?:deep\s+)?(?:research|overdrive)(?:\s+mode)?\b/gi,
+  /\b(?:research|overdrive)\s+(?:mode\s+)?(?:off|band|close|stop)(?:\s+karo|\s+kar\s*do)?\b/gi,
+  /\b(?:back\s+to\s+|switch\s+(?:to|into)\s+|go\s+(?:to|into)\s+)?(?:normal|core|standard|default)\s+mode(?:\s+(?:on|mein|me|karo|kar\s*do|wapas))?\b/gi,
+  /(?:रिसर्च|ओवरड्राइव)\s*(?:मोड\s*)?(?:बंद|ऑफ)(?:\s*(?:करो|कर\s*दो))?/g,
+  /(?:नॉर्मल|कोर|सामान्य)\s*मोड(?:\s*(?:में|मे|ऑन|करो|कर\s*दो|वापस))?/g,
+];
+
+export function detectResearchModeCommand(input: string): ResearchModeCommandResult {
+  const cleaned = input.trim();
+  if (!cleaned) return { targetUiMode: null, isPureSwitch: false, remainder: '' };
+
+  const onMatch = findLastMatchIndex(cleaned, RESEARCH_ON_PATTERNS);
+  const offMatch = findLastMatchIndex(cleaned, RESEARCH_OFF_PATTERNS);
+
+  if (!onMatch.matched && !offMatch.matched) {
+    return { targetUiMode: null, isPureSwitch: false, remainder: cleaned };
+  }
+
+  const targetUiMode: UiWorkspaceMode = onMatch.lastIndex >= offMatch.lastIndex ? 'research' : 'core';
+  const stripped = stripPatterns(
+    stripPatterns(cleaned, targetUiMode === 'research' ? RESEARCH_ON_PATTERNS : RESEARCH_OFF_PATTERNS),
+    targetUiMode === 'research' ? RESEARCH_OFF_PATTERNS : RESEARCH_ON_PATTERNS
+  )
+    .replace(/^[\s,.:;!?-]+|[\s,.:;!?-]+$/g, '')
+    .trim();
+
+  const meaningful = stripped
+    .replace(/\b(?:hey|hi|ok|okay|ultron|jarvis|please|plz|bro|yaar|now|on|off|mode|karo|kar\s*do|band|chalu|in|to|mein|me)\b|[,.;:!?।]/gi, ' ')
+    .replace(/(?:अल्ट्रॉन|प्लीज़|अब|मोड|ऑन|ऑफ|बंद|चालू|करो|कर\s*दो|में|मे)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const isPureSwitch = meaningful.length < 3;
+  return {
+    targetUiMode,
+    isPureSwitch,
+    remainder: isPureSwitch ? '' : stripped,
+  };
+}
+
+export function buildResearchModeReply(targetUiMode: UiWorkspaceMode, userInput: string): string {
+  const useHindi = /[\u0900-\u097F]/.test(userInput);
+  const useHinglish = !useHindi && isDevanagariOrHinglish(userInput);
+
+  if (targetUiMode === 'research') {
+    if (useHindi) return 'जी बॉस, रिसर्च मोड (Deep Overdrive) एक्टिव है। न्यूरल प्रोजेक्शन और डीप एनालिसिस ऑन हो चुके हैं।';
+    if (useHinglish) return 'Ji boss, Research Mode (Deep Overdrive) active hai! Neural projection aur deep analysis ready hain.';
+    return 'Research Mode engaged, boss. Deep Overdrive neural projection and analytical synthesis are active.';
+  }
+
+  if (useHindi) return 'जी बॉस, वापस नॉर्मल कोर मोड में आ गए हैं।';
+  if (useHinglish) return 'Ji boss, wapas normal Core Mode mein aa gaye hain.';
+  return 'Returning to Cognitive Core mode, boss.';
+}

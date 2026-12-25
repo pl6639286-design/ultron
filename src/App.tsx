@@ -1,28 +1,30 @@
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import type { User } from 'firebase/auth';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AuthGate } from './components/AuthGate';
+import { AutomationPanel } from './components/AutomationPanel';
+import { ChatHistoryDrawer } from './components/ChatHistoryDrawer';
+import {
+  CognitiveCoreView,
+  type AiProviderPref,
+  type WorkspacePanelMode,
+} from './components/CognitiveCoreView';
 import { DecisionGuardPanel } from './components/DecisionGuardPanel';
 import { MemoryHistoryPanel } from './components/MemoryHistoryPanel';
 import { NetworkStatusPanel } from './components/NetworkStatusPanel';
 import { PortraitStage } from './components/PortraitStage';
+import { ResearchModeView, type ThinkingLevel } from './components/ResearchModeView';
 import { SessionLogsPanel } from './components/SessionLogsPanel';
-import { TelemetryLeftRail } from './components/TelemetryLeftRail';
-import { TelemetryRightRail } from './components/TelemetryRightRail';
-import {
-  UltronBottomDock,
-  type CoreViewMode,
-  type TerminalMode,
-} from './components/UltronBottomDock';
-import { UltronCoreStage } from './components/UltronCoreStage';
-import { UltronHeader } from './components/UltronHeader';
+import { SystemSideDrawer } from './components/SystemSideDrawer';
 import { UltronTerminalPanel } from './components/UltronTerminalPanel';
 import {
   buildModeConfirmationReply,
+  buildResearchModeReply,
   buildScreenNotSharedReply,
   detectModeCommand,
+  detectResearchModeCommand,
   isScreenQuery,
   type AssistantMode,
 } from './lib/assistantMode';
+import { parseAutomationCommand, type AutomationPlan } from './lib/automation';
 import type { AvatarMood, AvatarPhase } from './lib/faceRig';
 import { auth, authedFetch, signInWithGoogle, signOutUser } from './lib/firebase';
 import {
@@ -89,47 +91,35 @@ function formatClock(date: Date): string {
     .toUpperCase()} IST`;
 }
 
-function loadSavedMessages(): ChatMessage[] {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(-30) : [];
-  } catch {
-    return [];
-  }
-}
-
 export default function App() {
-  const [terminalMode, setTerminalMode] = useState<TerminalMode>('chat');
+  const [uiMode, setUiMode] = useState<'core' | 'research'>('core');
+  const [terminalMode, setTerminalMode] = useState<WorkspacePanelMode>('chat');
   const [memoryPanelTab, setMemoryPanelTab] = useState<'history' | 'memory'>('history');
-  const [coreView, setCoreView] = useState<CoreViewMode>('core');
-  const [audioPopoverOpen, setAudioPopoverOpen] = useState(false);
+  const [projectionOn, setProjectionOn] = useState(true);
+  const [projectionOpen, setProjectionOpen] = useState(false);
+  const [projectionBurstKey, setProjectionBurstKey] = useState(0);
+  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+  const [systemDrawerOpen, setSystemDrawerOpen] = useState(false);
+  const [providerPref, setProviderPref] = useState<AiProviderPref>('auto');
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('low');
+  const [bridgeStatus, setBridgeStatus] = useState<'offline' | 'online' | 'checking'>('offline');
+  const [activePlan, setActivePlan] = useState<AutomationPlan | null>(null);
 
   const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [authChecking, setAuthChecking] = useState(false);
-  const [accessAllowed, setAccessAllowed] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authReady] = useState(true);
+  const [accessAllowed, setAccessAllowed] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [conversations, setConversations] = useState<ConversationSummary[]>(() =>
     loadLocalConversations()
   );
-  const [activeConversationId, setActiveConversationId] = useState<string>(() => {
-    const saved = loadLocalConversations();
-    return saved[0]?.id || `conv-${Date.now()}`;
-  });
+  // Always start on a fresh New Chat when reopening the app (like ChatGPT); past chats stay in History Drawer
+  const [activeConversationId, setActiveConversationId] = useState<string>(
+    () => `conv-${Date.now()}`
+  );
   const [memories, setMemories] = useState<MemoryRecord[]>(() => loadLocalMemories());
 
-  const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    const savedConvs = loadLocalConversations();
-    if (savedConvs[0]) {
-      const convMsgs = loadLocalConversationMessages(savedConvs[0].id);
-      if (convMsgs.length > 0) return convMsgs;
-    }
-    return loadSavedMessages();
-  });
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [phase, setPhase] = useState<AvatarPhase>('idle');
   const [mood, setMood] = useState<AvatarMood>('warm');
   const [speakingText, setSpeakingText] = useState('');
@@ -147,6 +137,8 @@ export default function App() {
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [configured, setConfigured] = useState<boolean | null>(null);
+  const [nvidiaConfigured, setNvidiaConfigured] = useState(false);
+  const [geminiConfigured, setGeminiConfigured] = useState(false);
   const [elevenLabsConfigured, setElevenLabsConfigured] = useState(false);
   const [voiceOptions, setVoiceOptions] = useState<
     Array<{ id: string; name: string; category?: string; accent?: string; gender?: string }>
@@ -188,95 +180,8 @@ export default function App() {
     async () => undefined
   );
 
-  // Sync Firebase auth state, verify server allowlist, and hydrate cloud conversations + memories
-  useEffect(() => {
-    let active = true;
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      if (!active) return;
-      setUser(nextUser);
-      setAuthReady(true);
-
-      if (!nextUser) {
-        setAccessAllowed(false);
-        setAuthChecking(false);
-        return;
-      }
-
-      if (!nextUser.emailVerified) {
-        setAccessAllowed(false);
-        setAuthChecking(false);
-        setAuthError('Access denied — please verify your Google email address before signing in.');
-        void signOutUser().catch(() => undefined);
-        return;
-      }
-
-      setAuthChecking(true);
-      setAuthError(null);
-      try {
-        const authRes = await authedFetch('/api/auth/me', {}, nextUser);
-        if (!active) return;
-        if (!authRes.ok) {
-          const emailLabel = nextUser.email || 'this account';
-          const contentType = authRes.headers.get('content-type') || '';
-          let message = `Access verification failed (HTTP ${authRes.status}) for ${emailLabel}.`;
-          if (contentType.includes('application/json')) {
-            try {
-              const errBody = (await authRes.json()) as { error?: string };
-              if (errBody.error) message = errBody.error;
-            } catch {
-              // keep status-based message
-            }
-          } else if (authRes.status === 404) {
-            message = `Auth endpoint unavailable (HTTP 404) for ${emailLabel}. Refresh the app or redeploy so the latest backend is live.`;
-          } else {
-            message = `Auth check blocked by proxy/server (HTTP ${authRes.status}) for ${emailLabel}. Please refresh and try again.`;
-          }
-          setAccessAllowed(false);
-          setAuthError(message);
-          void signOutUser().catch(() => undefined);
-          return;
-        }
-        setAccessAllowed(true);
-      } catch {
-        if (!active) return;
-        setAccessAllowed(false);
-        setAuthError('Unable to verify access with the server. Please try signing in again.');
-        void signOutUser().catch(() => undefined);
-        return;
-      } finally {
-        if (active) setAuthChecking(false);
-      }
-
-      try {
-        const [cloudConvs, cloudMems] = await Promise.all([
-          listCloudConversations(nextUser.uid),
-          listCloudMemories(nextUser.uid),
-        ]);
-        if (!active) return;
-        if (cloudConvs.length > 0) {
-          setConversations(cloudConvs);
-          saveLocalConversations(cloudConvs);
-          const msgs = await loadCloudMessages(nextUser.uid, cloudConvs[0].id);
-          if (!active) return;
-          setActiveConversationId(cloudConvs[0].id);
-          setMessages(msgs);
-        }
-        if (cloudMems.length > 0) {
-          setMemories(cloudMems);
-          saveLocalMemories(cloudMems);
-        }
-        setSyncNotice(null);
-      } catch {
-        if (active) {
-          setSyncNotice('Cloud sync encountered a permission or network issue. Local history remains active.');
-        }
-      }
-    });
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, []);
+  // Firebase authentication gate removed per user request — open straight into local workspace.
+  // Past chats and long-term memories persist automatically in browser localStorage.
 
   useEffect(() => {
     try {
@@ -299,21 +204,31 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/health')
+    fetch('/api/health', { cache: 'no-store' })
       .then((res) => res.json())
-      .then((data: { configured?: boolean; elevenLabsConfigured?: boolean; chatModel?: string }) => {
-        if (!active) return;
-        setConfigured(Boolean(data.configured));
-        if (data.chatModel) setActiveModel(data.chatModel);
-        setElevenLabsConfigured(Boolean(data.elevenLabsConfigured));
-      })
+      .then(
+        (data: {
+          configured?: boolean;
+          nvidiaConfigured?: boolean;
+          geminiConfigured?: boolean;
+          elevenLabsConfigured?: boolean;
+          chatModel?: string;
+        }) => {
+          if (!active) return;
+          setConfigured(Boolean(data.configured));
+          setNvidiaConfigured(Boolean(data.nvidiaConfigured));
+          setGeminiConfigured(Boolean(data.geminiConfigured));
+          if (data.chatModel) setActiveModel(data.chatModel);
+          setElevenLabsConfigured(Boolean(data.elevenLabsConfigured));
+        }
+      )
       .catch(() => {
         if (active) setConfigured(false);
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [accessAllowed]);
 
   // Load ElevenLabs voice options only after user sign-in & allowlist check pass
   useEffect(() => {
@@ -572,11 +487,6 @@ export default function App() {
       setSubtitle(text);
       setSpeakingText(text);
 
-      if (!elevenLabsConfigured) {
-        setVoiceNotice('ElevenLabs voice is not configured yet. Set ELEVENLABS_API_KEY in Secrets.');
-        return;
-      }
-
       const cacheKey = messageId ? `${messageId}:${selectedVoiceId || 'default'}` : '';
       if (cacheKey && audioCacheRef.current.has(cacheKey)) {
         const cachedUrl = audioCacheRef.current.get(cacheKey)!;
@@ -637,7 +547,7 @@ export default function App() {
         }
       })();
     },
-    [elevenLabsConfigured, playAudioUrl, selectedVoiceId, stopSpeech]
+    [playAudioUrl, selectedVoiceId, stopSpeech]
   );
 
   // Smooth word-by-word text reveal (in Talk Mode, audio starts IMMEDIATELY alongside text!)
@@ -722,7 +632,8 @@ export default function App() {
       if (!cleaned) return;
 
       setTerminalMode('chat');
-      setAudioPopoverOpen(false);
+      setProjectionOpen(true);
+      setProjectionBurstKey((k) => k + 1);
       stopSpeech();
       stopReveal();
       setError(null);
@@ -817,14 +728,44 @@ export default function App() {
         revealReplyWordByWord(assistantMsg, shouldSpeakReply);
       };
 
+      // Detect Research Mode / Normal Core Mode voice or text commands ("research mode on karo", "normal mode")
+      const researchCmd = detectResearchModeCommand(cleaned);
+      if (researchCmd.targetUiMode) {
+        setUiMode(researchCmd.targetUiMode);
+        setProjectionOpen(true);
+        setProjectionBurstKey((k) => k + 1);
+        if (researchCmd.isPureSwitch) {
+          appendInstantReply(buildResearchModeReply(researchCmd.targetUiMode, cleaned));
+          return;
+        }
+      }
+
       // Pure mode switch command -> confirm instantly without spending chat tokens
       if (modeCmd.targetMode && modeCmd.isPureSwitch) {
         appendInstantReply(buildModeConfirmationReply(modeCmd.targetMode, cleaned));
         return;
       }
 
-      const promptToSend = modeCmd.targetMode ? modeCmd.remainder || cleaned : cleaned;
+      const promptToSend = modeCmd.targetMode
+        ? modeCmd.remainder || cleaned
+        : researchCmd.targetUiMode
+          ? researchCmd.remainder || cleaned
+          : cleaned;
       const wantsScreen = Boolean(options?.forceScreen || isScreenQuery(promptToSend));
+
+      // Detect direct desktop/file/app automation intents ("Chrome open karo", "file open karo", "click 640, 360", etc.)
+      const autoPlan = parseAutomationCommand(promptToSend);
+      if (autoPlan.intentDetected && autoPlan.actions.length > 0) {
+        setActivePlan(autoPlan);
+        setTerminalMode('automation');
+        setProjectionOpen(true);
+        setProjectionBurstKey((k) => k + 1);
+        const note = autoPlan.needsLocalBridge
+          ? 'Automation Hub opened! Since browsers cannot directly control Windows OS mouse/keyboard/native apps, click "PC Bridge Setup" to run ultron_pc_agent.py on your PC — or use the browser launcher/file picker directly.'
+          : 'Automation Hub opened! Click "Pick Local File" or "Open in Browser" to run this safely.';
+        appendInstantReply(`${autoPlan.summary}\n${note}`);
+        return;
+      }
 
       // If user asked about their screen while sharing isn't active, show one-click SHARE SCREEN button
       if (wantsScreen && !isScreenSharing) {
@@ -881,6 +822,9 @@ export default function App() {
             messages: apiMessages,
             memories: relevantMemories,
             talkMode: shouldSpeakReply,
+            researchMode: uiMode === 'research',
+            thinkingLevel,
+            provider: providerPref,
             ...(screenImage ? { screenImage } : {}),
           }),
         });
@@ -959,9 +903,12 @@ export default function App() {
       isScreenSharing,
       memories,
       messages,
+      providerPref,
       revealReplyWordByWord,
       stopReveal,
       stopSpeech,
+      thinkingLevel,
+      uiMode,
       user,
     ]
   );
@@ -1168,7 +1115,7 @@ export default function App() {
     setSpeakingText('');
     setSubtitle('');
     setTerminalMode('chat');
-    setAudioPopoverOpen(false);
+    setProjectionOpen(false);
   };
 
   const handleSelectConversation = async (convId: string) => {
@@ -1176,6 +1123,8 @@ export default function App() {
     stopReveal();
     setActiveConversationId(convId);
     setTerminalMode('chat');
+    setProjectionOpen(true);
+    setProjectionBurstKey((k) => k + 1);
     if (user?.emailVerified) {
       try {
         const cloudMsgs = await loadCloudMessages(user.uid, convId);
@@ -1231,7 +1180,6 @@ export default function App() {
 
   const handleGoogleSignIn = async () => {
     setAuthBusy(true);
-    setAuthError(null);
     setSyncNotice(null);
     try {
       await signInWithGoogle();
@@ -1243,7 +1191,6 @@ export default function App() {
         : /popup-closed-by-user/i.test(msg)
           ? 'Sign-in popup was closed before completing login.'
           : msg;
-      setAuthError(friendly);
       setSyncNotice(friendly);
     } finally {
       setAuthBusy(false);
@@ -1273,8 +1220,7 @@ export default function App() {
     setAssistantMode('chat');
     setVoiceOptions([]);
     setSelectedVoiceId('');
-    setAccessAllowed(false);
-    setAuthError(null);
+    setAccessAllowed(true);
     try {
       await signOutUser();
       setSyncNotice(null);
@@ -1324,8 +1270,10 @@ export default function App() {
       handleTerminate();
       return;
     }
-    // Entering Talk Mode via button: immediately greet warmly aloud ("Yes boss!") and open the live call loop
+    // Entering Talk Mode via button: immediately show Live Voice Core + side transcript, greet aloud, and open hands-free loop
     setTerminalMode('chat');
+    setProjectionOpen(true);
+    setProjectionBurstKey((k) => k + 1);
     setAssistantMode('talk');
     talkLoopActiveRef.current = true;
     silenceRetriesRef.current = 0;
@@ -1392,229 +1340,303 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  if (!authReady || authChecking || !user || !accessAllowed) {
-    return (
-      <AuthGate
-        loading={!authReady || authChecking}
-        busy={authBusy}
-        error={authError}
-        onSignIn={() => void handleGoogleSignIn()}
-      />
-    );
-  }
+  // Direct workspace access — no Firebase login screen required.
+
+  const activePanelContent = (
+    <div className="w-full h-full min-h-0">
+      {terminalMode === 'chat' && (
+        <UltronTerminalPanel
+          messages={messages}
+          streamingMessageId={streamingMessageId}
+          streamingText={streamingText}
+          playingMessageId={playingMessageId}
+          isThinking={isThinking}
+          isListening={isListening}
+          assistantMode={assistantMode}
+          historyCount={conversations.length}
+          isScreenSharing={isScreenSharing}
+          screenPreviewUrl={screenPreviewUrl}
+          screenPromptNeeded={screenPromptNeeded}
+          screenNotice={screenNotice}
+          micNotice={micNotice}
+          error={error}
+          voiceNotice={voiceNotice}
+          onSendMessage={(text, options) => void handleSendMessage(text, options)}
+          onToggleListen={handleToggleListen}
+          onToggleMode={handleToggleVoice}
+          onOpenHistory={() => setHistoryDrawerOpen(true)}
+          onToggleScreenShare={() => void handleToggleScreenShare()}
+          onAskAboutScreen={() =>
+            void handleSendMessage('What is on my screen right now? Help me if needed.', {
+              forceScreen: true,
+            })
+          }
+          onListenMessage={(msg) =>
+            speakOnDemand(msg.content, msg.decision?.tone ?? 'warm', msg.id)
+          }
+          onStopAudio={stopSpeech}
+          onDebug={() => setTerminalMode('network')}
+          onTerminate={handleTerminate}
+          inputRefExternal={commandInputRef}
+        />
+      )}
+
+      {terminalMode === 'automation' && (
+        <AutomationPanel
+          geminiConfigured={geminiConfigured}
+          isScreenSharing={isScreenSharing}
+          captureScreenFrame={captureScreenFrame}
+          bridgeStatus={bridgeStatus}
+          onBridgeStatusChange={setBridgeStatus}
+          onPlannedActions={(plan) => setActivePlan(plan)}
+          onClose={() => setTerminalMode('chat')}
+        />
+      )}
+
+      {terminalMode === 'sandbox' && (
+        <DecisionGuardPanel
+          configured={configured}
+          onDecisionResult={handleDecisionResult}
+        />
+      )}
+
+      {terminalMode === 'network' && (
+        <NetworkStatusPanel
+          elevenLabsConfigured={elevenLabsConfigured}
+          onClose={() => setTerminalMode('chat')}
+        />
+      )}
+
+      {terminalMode === 'memory' && (
+        <MemoryHistoryPanel
+          conversations={conversations}
+          activeConversationId={activeConversationId}
+          memories={memories}
+          userEmail={user?.emailVerified ? user.email : null}
+          cloudReady={Boolean(authReady && user?.emailVerified)}
+          authBusy={authBusy}
+          syncNotice={syncNotice}
+          initialTab={memoryPanelTab}
+          onSignIn={() => void handleGoogleSignIn()}
+          onSignOut={() => void handleGoogleSignOut()}
+          onSelectConversation={(id) => void handleSelectConversation(id)}
+          onDeleteConversation={handleDeleteConversation}
+          onNewConversation={handleNewChat}
+          onAddMemory={handleAddMemory}
+          onDeleteMemory={handleDeleteMemory}
+          onClose={() => setTerminalMode('chat')}
+        />
+      )}
+
+      {terminalMode === 'logs' && (
+        <SessionLogsPanel
+          messages={messages}
+          onExport={handleExportLogs}
+          onClose={() => setTerminalMode('chat')}
+        />
+      )}
+    </div>
+  );
+
+  const agentLogs = messages.slice(-6).map((m) => ({
+    timestamp: m.timestamp,
+    summary: `${m.role === 'user' ? 'Q:' : 'A:'} ${m.content.replace(/\s+/g, ' ').slice(0, 42)}`,
+  }));
 
   return (
-    <div
-      id="top"
-      className="ultron-grid-bg flex flex-col h-screen w-screen overflow-hidden text-[#eef2f6]"
-    >
+    <div id="top" className="h-screen w-screen overflow-hidden">
       {/* Hidden video element used to capture frames during active screen sharing */}
       <video ref={screenVideoRef} muted playsInline className="hidden" aria-hidden="true" />
 
-      {/* Top Telemetry Bar */}
-      <UltronHeader
-        latencyHistory={latencyHistory}
-        lastLatencyMs={lastLatencyMs}
-        configured={configured}
-        elevenLabsConfigured={elevenLabsConfigured}
-        isThinking={isThinking}
-        modelName={activeModel}
-        sessionStartMs={sessionStartMs}
-        onSignOut={() => void handleGoogleSignOut()}
-        authBusy={authBusy}
-      />
-
-      {/* Main 3-Column Workstation Grid matching reference exactly */}
-      <main className="flex-1 min-h-0 p-2.5 sm:p-3 grid grid-cols-1 lg:grid-cols-[250px_minmax(0,1fr)_260px] xl:grid-cols-[276px_minmax(0,1fr)_286px] gap-3 overflow-hidden">
-        {/* Left Telemetry Rail (Desktop) */}
-        <TelemetryLeftRail
+      {uiMode === 'core' ? (
+        <CognitiveCoreView
+          userEmail={user?.emailVerified ? user.email : null}
           phase={phase}
+          assistantMode={assistantMode}
           isThinking={isThinking}
+          isListening={isListening}
+          playingMessageId={playingMessageId}
+          isScreenSharing={isScreenSharing}
+          geminiConfigured={geminiConfigured}
+          nvidiaConfigured={nvidiaConfigured}
+          elevenLabsConfigured={elevenLabsConfigured}
+          bridgeStatus={bridgeStatus}
+          providerPref={providerPref}
+          onChangeProviderPref={setProviderPref}
           lastLatencyMs={lastLatencyMs}
           messageCount={messages.length}
+          memoryCount={memories.length}
           cacheSize={cacheSize}
-          latestDecision={latestDecision}
-          decisionHistory={decisionHistory}
-        />
-
-        {/* Center Stage: Crimson Core (or Portrait via VISION toggle) + Glowing Crimson Terminal */}
-        <div className="min-h-0 h-full grid grid-cols-1 grid-rows-[250px_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[minmax(0,1.02fr)_minmax(340px,0.98fr)] gap-3 items-stretch overflow-hidden">
-          {/* Center-Left Hero Core / Portrait */}
-          <div className="min-h-0 h-full flex items-center justify-center overflow-hidden">
-            {coreView === 'core' ? (
-              <UltronCoreStage
+          safetyScore={decisionHistory.at(-1) ?? 86}
+          activePlan={activePlan}
+          panelMode={terminalMode}
+          onSelectPanelMode={(mode) => {
+            if (mode === 'memory') setMemoryPanelTab('memory');
+            setTerminalMode(mode);
+            setProjectionOpen(true);
+            setProjectionBurstKey((k) => k + 1);
+          }}
+          projectionOn={projectionOn}
+          onToggleProjection={() => setProjectionOn((v) => !v)}
+          projectionOpen={projectionOpen}
+          onSetProjectionOpen={(open) => {
+            setProjectionOpen(open);
+            if (open) setProjectionBurstKey((k) => k + 1);
+          }}
+          projectionBurstKey={projectionBurstKey}
+          audioLevelRef={audioLevelRef}
+          subtitle={subtitle}
+          onTapVoiceOrb={() => {
+            if (playingMessageId || phase === 'speaking') {
+              stopSpeech();
+              stopReveal();
+              startMicrophone();
+              return;
+            }
+            handleToggleListen();
+          }}
+          onSwitchToResearch={() => {
+            setUiMode('research');
+            setProjectionOpen(false);
+          }}
+          onToggleVoiceMode={handleToggleVoice}
+          onToggleListen={handleToggleListen}
+          onToggleScreenShare={() => void handleToggleScreenShare()}
+          onSendCommand={(text) => void handleSendMessage(text)}
+          onTerminate={handleTerminate}
+          onSignOut={() => void handleGoogleSignOut()}
+          onOpenHistoryDrawer={() => setHistoryDrawerOpen(true)}
+          onOpenSystemDrawer={() => setSystemDrawerOpen(true)}
+          alertText={error || voiceNotice || screenNotice || micNotice}
+          voiceOptions={voiceOptions}
+          selectedVoiceId={selectedVoiceId}
+          onSelectVoice={setSelectedVoiceId}
+          onNewChat={handleNewChat}
+          coreReplacement={
+            assistantMode === 'talk' && voiceEnabled ? (
+              <PortraitStage
                 phase={phase}
                 mood={mood}
+                speakingText={speakingText}
                 subtitle={subtitle}
-                audioLevelRef={audioLevelRef}
-                onPulseCore={() => {
-                  boundaryPulseRef.current = 1;
-                  setSubtitle(
-                    phase === 'idle'
-                      ? 'Core online. Enter a command or tap Speak.'
-                      : subtitle
-                  );
+                voiceEnabled={voiceEnabled}
+                onToggleVoice={handleToggleVoice}
+                onTestSpeech={handleTestSpeech}
+                onSpeechComplete={() => {
+                  if (!audioPlayingRef.current && !streamingMessageId) {
+                    setPhase((prev) => (prev === 'speaking' ? 'idle' : prev));
+                  }
                 }}
+                boundaryPulseRef={boundaryPulseRef}
+                audioLevelRef={audioLevelRef}
+                audioPlayingRef={audioPlayingRef}
+                voiceOptions={voiceOptions}
+                selectedVoiceId={selectedVoiceId}
+                onSelectVoice={setSelectedVoiceId}
+                voiceProviderLabel={elevenLabsConfigured ? 'Auto-voice' : undefined}
+                decisionSummary={
+                  latestDecision
+                    ? {
+                        verdict: latestDecision.verdict,
+                        label: latestDecision.label,
+                        probability: latestDecision.probability,
+                      }
+                    : null
+                }
               />
-            ) : (
-              <div className="w-full h-full hud-panel overflow-hidden">
-                <PortraitStage
-                  phase={phase}
-                  mood={mood}
-                  speakingText={speakingText}
-                  subtitle={subtitle}
-                  voiceEnabled={voiceEnabled}
-                  onToggleVoice={handleToggleVoice}
-                  onTestSpeech={handleTestSpeech}
-                  onSpeechComplete={() => {
-                    if (!audioPlayingRef.current && !streamingMessageId) {
-                      setPhase((prev) => (prev === 'speaking' ? 'idle' : prev));
-                    }
-                  }}
-                  boundaryPulseRef={boundaryPulseRef}
-                  audioLevelRef={audioLevelRef}
-                  audioPlayingRef={audioPlayingRef}
-                  voiceOptions={voiceOptions}
-                  selectedVoiceId={selectedVoiceId}
-                  onSelectVoice={setSelectedVoiceId}
-                  voiceProviderLabel={elevenLabsConfigured ? 'Auto-voice' : undefined}
-                  decisionSummary={
-                    latestDecision
-                      ? {
-                          verdict: latestDecision.verdict,
-                          label: latestDecision.label,
-                          probability: latestDecision.probability,
-                        }
-                      : null
-                  }
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Center-Right Terminal / Sandbox / Network / Logs */}
-          <div className="min-h-0 h-full flex flex-col justify-center overflow-hidden py-0 md:py-5 lg:py-8">
-            <div className="w-full h-full max-h-[580px] min-h-0">
-              {terminalMode === 'chat' && (
-                <UltronTerminalPanel
-                  messages={messages}
-                  streamingMessageId={streamingMessageId}
-                  streamingText={streamingText}
-                  playingMessageId={playingMessageId}
-                  isThinking={isThinking}
-                  isListening={isListening}
-                  assistantMode={assistantMode}
-                  historyCount={conversations.length}
-                  isScreenSharing={isScreenSharing}
-                  screenPreviewUrl={screenPreviewUrl}
-                  screenPromptNeeded={screenPromptNeeded}
-                  screenNotice={screenNotice}
-                  micNotice={micNotice}
-                  error={error}
-                  voiceNotice={voiceNotice}
-                  onSendMessage={(text, options) => void handleSendMessage(text, options)}
-                  onToggleListen={handleToggleListen}
-                  onToggleMode={handleToggleVoice}
-                  onOpenHistory={() => {
-                    setMemoryPanelTab('history');
-                    setTerminalMode('memory');
-                  }}
-                  onToggleScreenShare={() => void handleToggleScreenShare()}
-                  onAskAboutScreen={() =>
-                    void handleSendMessage('What is on my screen right now? Help me if needed.', {
-                      forceScreen: true,
-                    })
-                  }
-                  onListenMessage={(msg) =>
-                    speakOnDemand(msg.content, msg.decision?.tone ?? 'warm', msg.id)
-                  }
-                  onStopAudio={stopSpeech}
-                  onDebug={() => setTerminalMode('network')}
-                  onTerminate={handleTerminate}
-                  inputRefExternal={commandInputRef}
-                />
-              )}
-
-              {terminalMode === 'sandbox' && (
-                <DecisionGuardPanel
-                  configured={configured}
-                  onDecisionResult={handleDecisionResult}
-                />
-              )}
-
-              {terminalMode === 'network' && (
-                <NetworkStatusPanel
-                  elevenLabsConfigured={elevenLabsConfigured}
-                  onClose={() => setTerminalMode('chat')}
-                />
-              )}
-
-              {terminalMode === 'memory' && (
-                <MemoryHistoryPanel
-                  conversations={conversations}
-                  activeConversationId={activeConversationId}
-                  memories={memories}
-                  userEmail={user?.emailVerified ? user.email : null}
-                  cloudReady={Boolean(authReady && user?.emailVerified)}
-                  authBusy={authBusy}
-                  syncNotice={syncNotice}
-                  initialTab={memoryPanelTab}
-                  onSignIn={() => void handleGoogleSignIn()}
-                  onSignOut={() => void handleGoogleSignOut()}
-                  onSelectConversation={(id) => void handleSelectConversation(id)}
-                  onDeleteConversation={handleDeleteConversation}
-                  onNewConversation={handleNewChat}
-                  onAddMemory={handleAddMemory}
-                  onDeleteMemory={handleDeleteMemory}
-                  onClose={() => setTerminalMode('chat')}
-                />
-              )}
-
-              {terminalMode === 'logs' && (
-                <SessionLogsPanel
-                  messages={messages}
-                  onExport={handleExportLogs}
-                  onClose={() => setTerminalMode('chat')}
-                />
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Right Telemetry Rail (Desktop) */}
-        <TelemetryRightRail
+            ) : undefined
+          }
+        >
+          {activePanelContent}
+        </CognitiveCoreView>
+      ) : (
+        <ResearchModeView
           phase={phase}
           isThinking={isThinking}
-          audioLevelRef={audioLevelRef}
-          onActionTaskList={() => {
-            setTerminalMode('chat');
-            commandInputRef.current?.focus();
+          isListening={isListening}
+          playingMessageId={playingMessageId}
+          isScreenSharing={isScreenSharing}
+          geminiConfigured={geminiConfigured}
+          nvidiaConfigured={nvidiaConfigured}
+          latencyHistory={latencyHistory}
+          decisionHistory={decisionHistory}
+          messageCount={messages.length}
+          memoryCount={memories.length}
+          activeModel={activeModel}
+          latestQuery={[...messages].reverse().find((m) => m.role === 'user')?.content || ''}
+          projectionOpen={projectionOpen}
+          onSetProjectionOpen={(open) => {
+            setProjectionOpen(open);
+            if (open) setProjectionBurstKey((k) => k + 1);
           }}
-          onActionExportLogs={handleExportLogs}
-          onActionSandbox={() => setTerminalMode('sandbox')}
-          onActionNetwork={() => setTerminalMode('network')}
-        />
-      </main>
+          projectionBurstKey={projectionBurstKey}
+          providerPref={providerPref}
+          onChangeProviderPref={setProviderPref}
+          thinkingLevel={thinkingLevel}
+          onChangeThinkingLevel={setThinkingLevel}
+          panelMode={terminalMode}
+          onSelectPanelMode={(mode) => {
+            if (mode === 'memory') setMemoryPanelTab('memory');
+            setTerminalMode(mode);
+            setProjectionOpen(true);
+            setProjectionBurstKey((k) => k + 1);
+          }}
+          onSwitchToCore={() => {
+            setUiMode('core');
+            setProjectionOpen(messages.length > 0);
+          }}
+          onSendCommand={(text) => void handleSendMessage(text)}
+          onToggleListen={handleToggleListen}
+          onToggleScreenShare={() => void handleToggleScreenShare()}
+          onOpenHistoryDrawer={() => setHistoryDrawerOpen(true)}
+          onOpenSystemDrawer={() => setSystemDrawerOpen(true)}
+          onNewChat={handleNewChat}
+          onExportLogs={handleExportLogs}
+          onSignOut={() => void handleGoogleSignOut()}
+          agentLogs={agentLogs}
+        >
+          {activePanelContent}
+        </ResearchModeView>
+      )}
 
-      {/* Bottom Dock Bar */}
-      <UltronBottomDock
-        terminalMode={terminalMode}
-        onSelectTerminalMode={(mode) => {
-          if (mode === 'memory') setMemoryPanelTab('memory');
-          setTerminalMode(mode);
-          setAudioPopoverOpen(false);
-        }}
-        coreView={coreView}
-        onToggleCoreView={() => setCoreView((prev) => (prev === 'core' ? 'portrait' : 'core'))}
-        voiceEnabled={voiceEnabled}
-        onToggleVoice={handleToggleVoice}
-        audioPopoverOpen={audioPopoverOpen}
-        onToggleAudioPopover={() => setAudioPopoverOpen((prev) => !prev)}
+      {/* ChatGPT-style Left Slide-over History Drawer */}
+      <ChatHistoryDrawer
+        open={historyDrawerOpen}
+        conversations={conversations}
+        activeConversationId={activeConversationId}
+        onSelectConversation={(id) => void handleSelectConversation(id)}
+        onNewChat={handleNewChat}
+        onDeleteConversation={handleDeleteConversation}
+        onClose={() => setHistoryDrawerOpen(false)}
+      />
+
+      {/* Dedicated Separate Right Side Drawer for Logo, Memory & Network */}
+      <SystemSideDrawer
+        open={systemDrawerOpen}
+        userEmail={user?.emailVerified ? user.email : null}
+        geminiConfigured={geminiConfigured}
+        nvidiaConfigured={nvidiaConfigured}
+        elevenLabsConfigured={elevenLabsConfigured}
+        isScreenSharing={isScreenSharing}
+        bridgeStatus={bridgeStatus}
+        lastLatencyMs={lastLatencyMs}
+        cacheSize={cacheSize}
+        providerPref={providerPref}
+        onChangeProviderPref={setProviderPref}
+        memories={memories}
+        onAddMemory={handleAddMemory}
+        onDeleteMemory={handleDeleteMemory}
         voiceOptions={voiceOptions}
         selectedVoiceId={selectedVoiceId}
         onSelectVoice={setSelectedVoiceId}
-        elevenLabsConfigured={elevenLabsConfigured}
-        onNewChat={handleNewChat}
+        onToggleScreenShare={() => void handleToggleScreenShare()}
+        onOpenTool={(mode) => {
+          setTerminalMode(mode);
+          setProjectionOpen(true);
+          setProjectionBurstKey((k) => k + 1);
+        }}
+        onSignOut={() => void handleGoogleSignOut()}
+        onClose={() => setSystemDrawerOpen(false)}
       />
     </div>
   );

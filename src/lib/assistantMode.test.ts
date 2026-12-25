@@ -81,3 +81,21 @@ test('buildModeConfirmationReply gives warm human-like boss/sir greetings', () =
   assert.match(buildModeConfirmationReply('talk', 'talk mode'), /boss|sir/i);
   assert.match(buildModeConfirmationReply('chat', 'chat mode'), /chat mode/i);
 });
+
+import { buildResearchModeReply, detectResearchModeCommand } from './assistantMode';
+
+test('detectResearchModeCommand switches to research mode in English, Hinglish, and Hindi', () => {
+  assert.equal(detectResearchModeCommand('research mode on karo').targetUiMode, 'research');
+  assert.equal(detectResearchModeCommand('research mode on karo').isPureSwitch, true);
+  assert.equal(detectResearchModeCommand('turn on research mode').targetUiMode, 'research');
+  assert.equal(detectResearchModeCommand('रिसर्च मोड ऑन करो').targetUiMode, 'research');
+  assert.equal(detectResearchModeCommand('research mode, explain quantum tunneling').isPureSwitch, false);
+});
+
+test('detectResearchModeCommand switches back to core mode cleanly', () => {
+  assert.equal(detectResearchModeCommand('research mode off karo').targetUiMode, 'core');
+  assert.equal(detectResearchModeCommand('normal mode').targetUiMode, 'core');
+  assert.equal(detectResearchModeCommand('नॉर्मल मोड में आ जाओ').targetUiMode, 'core');
+  assert.equal(detectResearchModeCommand('what is the capital of India?').targetUiMode, null);
+  assert.match(buildResearchModeReply('research', 'research mode on karo'), /Research Mode/i);
+});
