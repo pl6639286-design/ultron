@@ -998,59 +998,73 @@ function getPreferredVoiceId(input?: unknown): string {
       return;
     }
 
-    const voiceId = getPreferredVoiceId(body?.voiceId);
+    const requestedVoiceId = getPreferredVoiceId(body?.voiceId);
+    const voiceCandidates =
+      requestedVoiceId === DEFAULT_ELEVENLABS_VOICE_ID
+        ? [requestedVoiceId]
+        : [requestedVoiceId, DEFAULT_ELEVENLABS_VOICE_ID];
     const models = ['eleven_flash_v2_5', 'eleven_turbo_v2_5', 'eleven_multilingual_v2'];
 
     let lastStatus = 502;
     let lastError = 'Unable to synthesize speech with ElevenLabs.';
 
-    for (const modelId of models) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 18_000);
-      try {
-        const response = await fetch(
-          `${ELEVENLABS_BASE_URL}/text-to-speech/${encodeURIComponent(voiceId)}`,
-          {
-            method: 'POST',
-            headers: {
-              'xi-api-key': apiKey,
-              'Content-Type': 'application/json',
-              Accept: 'audio/mpeg',
-            },
-            body: JSON.stringify({
-              text,
-              model_id: modelId,
-              voice_settings: {
-                stability: 0.45,
-                similarity_boost: 0.78,
-                style: 0.3,
-                use_speaker_boost: true,
+    outer: for (const voiceId of voiceCandidates) {
+      for (const modelId of models) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 18_000);
+        try {
+          const response = await fetch(
+            `${ELEVENLABS_BASE_URL}/text-to-speech/${encodeURIComponent(voiceId)}`,
+            {
+              method: 'POST',
+              headers: {
+                'xi-api-key': apiKey,
+                'Content-Type': 'application/json',
+                Accept: 'audio/mpeg',
               },
-            }),
-            signal: controller.signal,
+              body: JSON.stringify({
+                text,
+                model_id: modelId,
+                voice_settings: {
+                  stability: 0.45,
+                  similarity_boost: 0.78,
+                  style: 0.3,
+                  use_speaker_boost: true,
+                },
+              }),
+              signal: controller.signal,
+            }
+          );
+
+          if (response.ok) {
+            const arrayBuf = await response.arrayBuffer();
+            res.setHeader('Content-Type', 'audio/mpeg');
+            res.setHeader('Cache-Control', 'no-store');
+            if (voiceId !== requestedVoiceId) {
+              res.setHeader('X-Voice-Fallback', voiceId);
+            }
+            res.send(Buffer.from(arrayBuf));
+            return;
           }
-        );
 
-        if (response.ok) {
-          const arrayBuf = await response.arrayBuffer();
-          res.setHeader('Content-Type', 'audio/mpeg');
-          res.setHeader('Cache-Control', 'no-store');
-          res.send(Buffer.from(arrayBuf));
-          return;
+          lastStatus = response.status;
+          const errText = await response.text().catch(() => '');
+          lastError = `ElevenLabs TTS returned ${response.status}: ${errText.slice(0, 180)}`;
+
+          // Free plan cannot call library/professional voices via API -> auto-retry with premade Sarah voice
+          if (response.status === 402 && voiceId !== DEFAULT_ELEVENLABS_VOICE_ID) {
+            break;
+          }
+
+          // Do not retry on auth/quota errors
+          if (response.status === 401 || response.status === 403 || response.status === 429 || response.status === 402) {
+            break outer;
+          }
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : 'ElevenLabs TTS request failed.';
+        } finally {
+          clearTimeout(timer);
         }
-
-        lastStatus = response.status;
-        const errText = await response.text().catch(() => '');
-        lastError = `ElevenLabs TTS returned ${response.status}: ${errText.slice(0, 180)}`;
-
-        // Do not retry on auth/quota errors
-        if (response.status === 401 || response.status === 403 || response.status === 429) {
-          break;
-        }
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : 'ElevenLabs TTS request failed.';
-      } finally {
-        clearTimeout(timer);
       }
     }
 
@@ -1297,31 +1311,65 @@ function getPreferredVoiceId(input?: unknown): string {
         'demo'
       );
 
-      // 1. Explicit Gemini preference, OR live screen vision (always prefer Google AI Studio Gemini when configured), OR auto mode when NVIDIA is absent
+      // 1. Explicit Gemini preference, OR live screen vision (prefer Gemini when configured), OR auto mode when NVIDIA is absent
       if (
         geminiKey &&
         (providerPref === 'gemini' ||
           (providerPref === 'auto' && (Boolean(screenImage) || !nvidiaKey)))
       ) {
-        const gemResult = await callGeminiChat(
-          messages,
-          decision,
-          geminiKey,
-          memories,
-          screenImage,
-          talkMode,
-          researchMode,
-          thinkingLevel
-        );
-        res.json({
-          reply: gemResult.reply,
-          decision,
-          mode: gemResult.mode,
-          model: gemResult.model,
-          provider: gemResult.provider,
-          usedScreen: Boolean(screenImage),
-        });
-        return;
+        try {
+          const gemResult = await callGeminiChat(
+            messages,
+            decision,
+            geminiKey,
+            memories,
+            screenImage,
+            talkMode,
+            researchMode,
+            thinkingLevel
+          );
+          res.json({
+            reply: gemResult.reply,
+            decision,
+            mode: gemResult.mode,
+            model: gemResult.model,
+            provider: gemResult.provider,
+            usedScreen: Boolean(screenImage),
+          });
+          return;
+        } catch (geminiErr) {
+          // If Gemini key is invalid/unavailable in auto mode, seamlessly fall back to NVIDIA
+          if (providerPref === 'auto' && nvidiaKey) {
+            const chatMessages = researchMode
+              ? [{ role: 'assistant' as const, content: RESEARCH_MODE_ADDON.trim() }, ...messages]
+              : messages;
+            const chatResult = await callNvidiaChat(
+              chatMessages,
+              model,
+              decision,
+              nvidiaKey,
+              memories,
+              screenImage,
+              talkMode
+            );
+            res.json({
+              reply: chatResult.reply,
+              decision,
+              mode: chatResult.mode,
+              model: chatResult.model,
+              provider: 'nvidia',
+              notice: 'GEMINI_API_KEY was rejected — replied seamlessly via NVIDIA Nemotron.',
+              usedScreen: Boolean(screenImage),
+            });
+            return;
+          }
+          const rawMsg = geminiErr instanceof Error ? geminiErr.message : '';
+          throw new Error(
+            /API_KEY_INVALID|400|403|401/i.test(rawMsg)
+              ? 'GEMINI_API_KEY is invalid or rejected by Google AI Studio. Update it in Settings → Secrets (or switch AI Engine to Auto/NVIDIA).'
+              : rawMsg || 'Unable to reach Google AI Studio Gemini API.'
+          );
+        }
       }
 
       // 2. Try NVIDIA Nemotron when requested or available

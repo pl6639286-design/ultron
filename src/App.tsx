@@ -932,6 +932,7 @@ export default function App() {
 
     if (recognitionRef.current) {
       try {
+        (recognitionRef.current as SpeechRecognitionInstance & { abort?: () => void }).abort?.();
         recognitionRef.current.stop();
       } catch {
         // ignore stale instance
@@ -1042,13 +1043,28 @@ export default function App() {
           return;
         }
         setPhase('idle');
-        if (event.error === 'not-allowed') {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
           talkLoopActiveRef.current = false;
-          setMicNotice('Microphone access was blocked. Enable mic permission or type below.');
+          setMicNotice('Microphone permission blocked. Click the lock icon in Chrome address bar → Allow Microphone.');
+        } else if (event.error === 'audio-capture') {
+          talkLoopActiveRef.current = false;
+          setMicNotice('No microphone detected or another app is using it. Check Windows Sound input settings.');
+        } else if (event.error === 'network') {
+          setMicNotice('Browser speech service unreachable (network error). Try Chrome on localhost:3000 or check internet/VPN.');
+        } else if (event.error === 'language-not-supported') {
+          try {
+            rec.lang = 'en-US';
+            rec.start();
+            setIsListening(true);
+            setPhase('listening');
+            return;
+          } catch {
+            setMicNotice('Voice language en-IN is unavailable. Try typing or use Chrome.');
+          }
         } else if (event.error === 'no-speech') {
           setMicNotice('Mic paused after silence. Tap VOICE or speak to continue.');
         } else if (event.error !== 'aborted') {
-          setMicNotice('Could not capture voice input. Try typing or tap VOICE again.');
+          setMicNotice(`Voice capture error (${event.error || 'unknown'}). Check mic permissions or use Chrome.`);
         }
       };
       rec.onend = () => {
