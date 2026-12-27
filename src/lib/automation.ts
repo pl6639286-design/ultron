@@ -2,7 +2,14 @@ export type AutomationActionType =
   | 'open_app'
   | 'open_file'
   | 'open_url'
+  | 'play_youtube'
+  | 'switch_tab'
+  | 'minimize_window'
+  | 'maximize_window'
+  | 'focus_app'
+  | 'save_file'
   | 'click'
+  | 'move'
   | 'type'
   | 'hotkey'
   | 'scroll'
@@ -16,8 +23,13 @@ export interface AutomationAction {
   label: string;
   target?: string;
   text?: string;
+  filename?: string;
+  tab?: number;
+  direction?: 'next' | 'prev';
   x?: number;
   y?: number;
+  dx?: number;
+  dy?: number;
   keys?: string[];
   amount?: number;
   url?: string;
@@ -50,7 +62,7 @@ export const APP_CATALOG: AppCatalogEntry[] = [
     id: 'chrome',
     name: 'Google Chrome',
     category: 'browser',
-    aliases: ['chrome', 'google chrome', 'browser', 'क्रोम'],
+    aliases: ['chrome', 'chrom', 'chorme', 'google chrome', 'browser', 'क्रोम'],
     windowsCommand: 'chrome',
     webUrl: 'https://www.google.com',
     note: 'Launches Chrome via local bridge, or opens a browser tab.',
@@ -75,7 +87,7 @@ export const APP_CATALOG: AppCatalogEntry[] = [
     id: 'vscode',
     name: 'VS Code',
     category: 'dev',
-    aliases: ['vs code', 'vscode', 'visual studio code', 'code editor'],
+    aliases: ['vs code', 'vs cod', 'vscode', 'vscod', 'visual studio code', 'code editor'],
     windowsCommand: 'code',
     webUrl: 'https://vscode.dev',
     note: 'Opens desktop VS Code or web vscode.dev.',
@@ -100,7 +112,7 @@ export const APP_CATALOG: AppCatalogEntry[] = [
     id: 'notepad',
     name: 'Notepad',
     category: 'system',
-    aliases: ['notepad', 'notes', 'text editor', 'नोटपैड'],
+    aliases: ['notepad', 'notepd', 'note pad', 'notes', 'text editor', 'नोटपैड'],
     windowsCommand: 'notepad',
     note: 'Launches Windows Notepad.',
   },
@@ -211,7 +223,7 @@ export const APP_CATALOG: AppCatalogEntry[] = [
     id: 'youtube',
     name: 'YouTube',
     category: 'media',
-    aliases: ['youtube', 'yt', 'यूट्यूब'],
+    aliases: ['youtube', 'youtub', 'yt', 'यूट्यूब'],
     windowsCommand: 'https://www.youtube.com',
     webUrl: 'https://www.youtube.com',
     note: 'Opens YouTube in browser.',
@@ -350,9 +362,71 @@ export function parseAutomationCommand(rawText: string): AutomationPlan {
     });
   }
 
-  // 2. Keyboard typing: "type hello world" / "likho hello"
-  const typeMatch = text.match(/(?:^|\b)(?:type|write text|likho|टाइप करो)\s+["']?(.+?)["']?$/i);
-  if (typeMatch?.[1] && !clickMatch) {
+  // 1b. Click at current cursor: "click here", "click where cursor is", "jahan cursor hai click karo"
+  const clickCurrentMatch =
+    !clickMatch &&
+    /\b(?:click\s+(?:here|now|cursor|where\s+(?:the\s+)?cursor)|jahan\s+cursor\s+hai.{0,12}click|cursor\s+(?:pe|par|pr)\s+click)\b/i.test(
+      text
+    );
+  if (clickCurrentMatch) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'click',
+      label: 'Click at current cursor position',
+      executionMode: 'local_bridge',
+      requiresConfirmation: true,
+      reason: 'Clicks wherever your Windows mouse cursor is currently positioned.',
+    });
+  }
+
+  // 1c. Mouse move: "move mouse to 500, 300" or "move mouse left/right/up/down"
+  const moveCoordMatch = text.match(
+    /\b(?:move\s+(?:the\s+)?(?:mouse|cursor)|mouse\s+move|cursor\s+move)\s*(?:to|at|par|pe)?\s*\(?(\d{1,5})\s*[,xX\s]\s*(\d{1,5})\)?/i
+  );
+  const moveDirMatch =
+    !moveCoordMatch &&
+    text.match(
+      /\b(?:move\s+(?:the\s+)?(?:mouse|cursor)|(?:mouse|cursor)\s+(?:ko\s+)?(?:move|le\s*jao|hatao))\s*(left|right|up|down|upar|niche|neeche|daaye|baaye)(?:\s+(\d{1,4}))?/i
+    );
+  if (moveCoordMatch) {
+    const x = Math.min(8192, Number(moveCoordMatch[1]));
+    const y = Math.min(8192, Number(moveCoordMatch[2]));
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'move',
+      label: `Move mouse to (${x}, ${y})`,
+      x,
+      y,
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Moves OS cursor to the target coordinates via local PC bridge.',
+    });
+  } else if (moveDirMatch) {
+    const rawDir = moveDirMatch[1].toLowerCase();
+    const step = Math.min(1200, Number(moveDirMatch[2] || 220));
+    let dx = 0;
+    let dy = 0;
+    if (rawDir === 'left' || rawDir === 'baaye') dx = -step;
+    else if (rawDir === 'right' || rawDir === 'daaye') dx = step;
+    else if (rawDir === 'up' || rawDir === 'upar') dy = -step;
+    else if (rawDir === 'down' || rawDir === 'niche' || rawDir === 'neeche') dy = step;
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'move',
+      label: `Move mouse ${rawDir} (${step}px)`,
+      dx,
+      dy,
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Moves OS cursor relative to its current position via local PC bridge.',
+    });
+  }
+
+  // 2. Keyboard typing: "type hello world" / "write hello" / "likho hello" / "open notepad and write hello"
+  const typeMatch = text.match(
+    /(?:^|\b)(?:and\s+)?(?:type|write(?:\s+text|\s+over\s+there|\s+down\s+here|\s+here)?|likho|टाइप करो)\s+["']?(.+?)["']?$/i
+  );
+  if (typeMatch?.[1] && !clickMatch && !clickCurrentMatch) {
     const toType = typeMatch[1].replace(/\s+(?:karo|do|kar)$/i, '').trim();
     if (toType) {
       actions.push({
@@ -390,6 +464,212 @@ export function parseAutomationCommand(rawText: string): AutomationPlan {
     }
   }
 
+  // 3b. Direct save command: "save", "save karo", "save as notes.txt", "notepad save karo"
+  const saveAsMatch = text.match(
+    /\b(?:save\s+(?:file\s+|it\s+|notepad\s+)?(?:as|name|naam)?\s+["']?([a-zA-Z0-9._-]+\.[a-zA-Z0-9]{1,8})["']?|([a-zA-Z0-9._-]+\.[a-zA-Z0-9]{1,8})\s+(?:mein|me|naam\s+se)\s+save)/i
+  );
+  if (saveAsMatch && !actions.some((a) => a.type === 'save_file')) {
+    const filename = (saveAsMatch[1] || saveAsMatch[2] || '').trim();
+    const targetApp = /notepad/i.test(text) ? 'notepad' : undefined;
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'save_file',
+      label: `Save file as "${filename}"`,
+      target: targetApp,
+      filename,
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Presses Ctrl+S, types the filename, and presses Enter on your PC.',
+    });
+  } else if (
+    !actions.some((a) => a.type === 'hotkey' || a.type === 'save_file') &&
+    /\b(?:save\s+(?:it|this|file|notepad|karo|kro|kar|do)|(?:notepad|file)\s+save(?:\s+karo|\s+kro)?)\b/i.test(
+      text
+    )
+  ) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'save_file',
+      label: 'Save active window (Ctrl+S)',
+      target: /notepad/i.test(text) ? 'notepad' : undefined,
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Focuses the window and presses Ctrl+S via local PC bridge.',
+    });
+  }
+
+  // 3c. Chrome Tab Controls: "tab 2", "second tab", "dusra tab", "last tab", "next tab", "prev tab", "new tab", "close tab"
+  const wordToTab: Record<string, number> = {
+    first: 1, pehla: 1, '1st': 1, one: 1, ek: 1,
+    second: 2, dusra: 2, doosra: 2, '2nd': 2, two: 2,
+    third: 3, teesra: 3, '3rd': 3, three: 3,
+    fourth: 4, chautha: 4, '4th': 4, four: 4,
+    fifth: 5, paanchva: 5, '5th': 5, five: 5,
+    sixth: 6, chhata: 6, '6th': 6, six: 6,
+    seventh: 7, saatva: 7, '7th': 7, seven: 7,
+    eighth: 8, aathva: 8, '8th': 8, eight: 8,
+    last: 9, aakhri: 9, aakhiri: 9,
+  };
+  const numericTabMatch = text.match(/\btabs?\s*(?:number|no\.?)?\s*([1-9])\b/i);
+  const wordTabMatch = text.match(
+    /\b(first|second|third|fourth|fifth|sixth|seventh|eighth|last|pehla|dusra|doosra|teesra|chautha|paanchva|chhata|saatva|aathva|aakhri|aakhiri|1st|2nd|3rd|4th|5th|6th|7th|8th)\s+tab\b/i
+  );
+  if (numericTabMatch && !actions.some((a) => a.type === 'switch_tab')) {
+    const num = Number(numericTabMatch[1]);
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'switch_tab',
+      label: num === 9 ? 'Switch to last Chrome tab' : `Switch to Chrome Tab ${num}`,
+      tab: num,
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Focuses Chrome and jumps directly to that tab (Ctrl+number).',
+    });
+  } else if (wordTabMatch && !actions.some((a) => a.type === 'switch_tab')) {
+    const num = wordToTab[wordTabMatch[1].toLowerCase()] || 1;
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'switch_tab',
+      label: num === 9 ? 'Switch to last Chrome tab' : `Switch to Chrome Tab ${num}`,
+      tab: num,
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Focuses Chrome and jumps directly to that tab (Ctrl+number).',
+    });
+  } else if (/\b(?:next\s+tab|agla\s+tab|right\s+tab|tab\s+next)\b/i.test(text)) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'switch_tab',
+      label: 'Next Chrome tab (Ctrl+Tab)',
+      direction: 'next',
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Switches Chrome to the next open tab.',
+    });
+  } else if (/\b(?:prev(?:ious)?\s+tab|pichla\s+tab|left\s+tab|tab\s+back)\b/i.test(text)) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'switch_tab',
+      label: 'Previous Chrome tab (Ctrl+Shift+Tab)',
+      direction: 'prev',
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Switches Chrome to the previous open tab.',
+    });
+  } else if (/\b(?:new\s+tab|naya\s+tab|dusra\s+tab\s+kholo|ek\s+aur\s+tab)\b/i.test(text)) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'focus_app',
+      label: 'Focus Google Chrome',
+      target: 'chrome',
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Brings Chrome to the front before opening a new tab.',
+    });
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'hotkey',
+      label: 'Open New Tab (Ctrl+T)',
+      keys: ['ctrl', 't'],
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Opens a new Chrome tab via local PC bridge.',
+    });
+  } else if (/\b(?:close\s+tab|tab\s+band\s*(?:karo|kro|kar)?|band\s+karo\s+tab)\b/i.test(text)) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'focus_app',
+      label: 'Focus Google Chrome',
+      target: 'chrome',
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Brings Chrome to the front before closing the active tab.',
+    });
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'hotkey',
+      label: 'Close Current Tab (Ctrl+W)',
+      keys: ['ctrl', 'w'],
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Closes the active Chrome tab via local PC bridge.',
+    });
+  }
+
+  // 3d. Window Minimize / Maximize / Zoom / Switch App
+  const matchedWinApp = findCatalogApp(text);
+  if (
+    !actions.some((a) => a.type === 'minimize_window') &&
+    /\b(?:minimize|minimise|chhota\s+karo|chota\s+karo|window\s+chhoti|hide\s+window)\b/i.test(text)
+  ) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'minimize_window',
+      label: `Minimize ${matchedWinApp?.name || 'active window'}`,
+      target: matchedWinApp?.windowsCommand && !/^https?:/i.test(matchedWinApp.windowsCommand)
+        ? matchedWinApp.windowsCommand
+        : undefined,
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Minimizes the target window cleanly on Windows.',
+    });
+  } else if (
+    !actions.some((a) => a.type === 'maximize_window') &&
+    /\b(?:maximize|maximise|full\s+window|bada\s+karo\s+(?:chrome|window|notepad|code)|(?:chrome|window)\s+bada\s+karo)\b/i.test(text)
+  ) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'maximize_window',
+      label: `Maximize ${matchedWinApp?.name || 'active window'}`,
+      target: matchedWinApp?.windowsCommand && !/^https?:/i.test(matchedWinApp.windowsCommand)
+        ? matchedWinApp.windowsCommand
+        : undefined,
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Maximizes the target window on Windows.',
+    });
+  } else if (/\b(?:reset\s+zoom|zoom\s+reset|zoom\s+100|normal\s+zoom)\b/i.test(text)) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'hotkey',
+      label: 'Reset Zoom to 100% (Ctrl+0)',
+      keys: ['ctrl', '0'],
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Resets Chrome zoom level to 100%.',
+    });
+  } else if (/\b(?:zoom\s+out|zoom\s+kam|kam\s+zoom)\b/i.test(text)) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'hotkey',
+      label: 'Zoom Out (Ctrl+-)',
+      keys: ['ctrl', '-'],
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Zooms out inside Chrome via local PC bridge.',
+    });
+  } else if (/\b(?:zoom\s+in|chrome\s+zoom|zoom\s+badhao|zoom\s+karo)\b/i.test(text)) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'hotkey',
+      label: 'Zoom In (Ctrl+=)',
+      keys: ['ctrl', '='],
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Zooms in inside Chrome via local PC bridge.',
+    });
+  } else if (/\b(?:switch\s+app|alt\s*\+?\s*tab|dusra\s+window|next\s+window)\b/i.test(text)) {
+    actions.push({
+      id: makeId('act', actions.length),
+      type: 'hotkey',
+      label: 'Switch App (Alt+Tab)',
+      keys: ['alt', 'tab'],
+      executionMode: 'local_bridge',
+      requiresConfirmation: false,
+      reason: 'Switches to the previous Windows application.',
+    });
+  }
+
   // 4. Scroll intent: "scroll down" / "scroll up"
   const scrollMatch = text.match(/\bscroll\s+(up|down)(?:\s+(\d+))?/i);
   if (scrollMatch) {
@@ -406,8 +686,12 @@ export function parseAutomationCommand(rawText: string): AutomationPlan {
     });
   }
 
-  // 5. Screenshot request
-  if (/\b(?:screenshot|capture screen|screen capture|स्क्रीनशॉट)\b/i.test(text)) {
+  // 5. Screenshot request (including common voice-to-text variants like "tec screen shorts")
+  if (
+    /\b(?:screenshot|screen\s*shorts?|capture\s+screen|screen\s+capture|(?:take|tec|grab)\s+(?:a\s+)?screen\s*sh(?:ot|ort)s?|स्क्रीनशॉट)\b/i.test(
+      text
+    )
+  ) {
     actions.push({
       id: makeId('act', actions.length),
       type: 'screenshot',
@@ -460,12 +744,81 @@ export function parseAutomationCommand(rawText: string): AutomationPlan {
     }
   }
 
-  // 8. Catalog software / web app launch request
-  if (hasOpenVerb) {
+  // 7b. Direct YouTube autoplay OR search:
+  //   "play Tere Bin" / "play song Kesariya" / "youtube par Arijit Singh chalao" / "Tere Bin play karo"
+  const ytDirectPlayMatch =
+    text.match(/\b(?:play|chalao|baja(?:o)?)\s+(?:the\s+)?(?:song|music|gaana|gana|video)?\s*(?:on\s+youtu?b(?:e)?\s+)?(.+?)(?:\s+(?:on\s+youtu?b(?:e)?|karo|kro|please))?$/i) ||
+    text.match(/^(.+?)\s+(?:song|gaana|gana)?\s*(?:play\s+karo|play\s+kro|chalao|baja(?:o)?)$/i);
+  const hasYtContext = /\byoutu?b(?:e)?\b|\b(?:play|song|music|gaana|gana|baja(?:o)?)\b/i.test(text);
+  const ytSearchMatch =
+    text.match(/\b(?:search|find)\s+(?:on|in|par|pe)\s+youtu?b(?:e)?\s+(.+?)(?:\s+and\s+play.*)?$/i) ||
+    text.match(/\byoutu?b(?:e)?\b.{0,24}\b(?:search|play|find|dekho|chalao)\s+(.+?)(?:\s+and\s+play.*)?$/i) ||
+    text.match(/\b(?:search|play)\s+(.+?)\s+(?:on|in|par|pe)\s+youtu?b(?:e)?\b/i) ||
+    text.match(/\byoutu?b(?:e)?\s+(?:par|pe|pr|me|mein|on|in)\s+(.+?)\s+(?:play|chalao|baja(?:o)?|search|lagao|laga\s*do)/i);
+
+  const rawYtPlayQuery = ytDirectPlayMatch?.[1]
+    ?.replace(/\b(?:on|in|par|pe)\s+youtu?b(?:e)?\b/gi, '')
+    .replace(/\b(?:here|there|that|this|song|music|gaana|gana|video|youtube|karo|kro|please)\b$/gi, '')
+    .replace(/^(?:song|music|gaana|gana|video|on youtube|youtube)\s+/gi, '')
+    .trim();
+  const isBlockedPlayPhrase =
+    !rawYtPlayQuery ||
+    /^(?:it|this|that|first|second|next|prev|previous|pause|stop|resume|music|song|video|chrome|notepad|tab)$/i.test(
+      rawYtPlayQuery
+    ) ||
+    rawYtPlayQuery.length < 2;
+
+  const ytSearchQuery = ytSearchMatch?.[1]
+    ?.replace(/\b(?:here|there|that|any|on youtube|karo|kro|please)\b$/gi, '')
+    .trim();
+
+  if (ytSearchQuery && /\b(?:play|chalao|baja|lagao|laga\s*do)/i.test(text)) {
+    const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(ytSearchQuery)}`;
+    actions.unshift({
+      id: makeId('act', actions.length),
+      type: 'play_youtube',
+      label: `Play "${ytSearchQuery}" on YouTube`,
+      text: ytSearchQuery,
+      url: searchUrl,
+      executionMode: 'either',
+      requiresConfirmation: false,
+      reason: 'Auto-finds the top YouTube video and opens watch?v=...&autoplay=1 directly (no Vision API needed).',
+    });
+  } else if (ytSearchQuery) {
+    const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(ytSearchQuery)}`;
+    actions.unshift({
+      id: makeId('act', actions.length),
+      type: 'open_url',
+      label: `Search YouTube for "${ytSearchQuery}"`,
+      url: searchUrl,
+      executionMode: 'either',
+      requiresConfirmation: false,
+      reason: 'Opens exact YouTube search results directly without fragile mouse coordinates.',
+    });
+  } else if (
+    !isBlockedPlayPhrase &&
+    rawYtPlayQuery &&
+    actions.length === 0 &&
+    hasYtContext &&
+    !/\b(game|video\s+game|chess|ludo)\b/i.test(rawYtPlayQuery)
+  ) {
+    const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(rawYtPlayQuery)}`;
+    actions.unshift({
+      id: makeId('act', actions.length),
+      type: 'play_youtube',
+      label: `Play "${rawYtPlayQuery}" on YouTube`,
+      text: rawYtPlayQuery,
+      url: searchUrl,
+      executionMode: 'either',
+      requiresConfirmation: false,
+      reason: 'Auto-finds the top YouTube video and plays it directly in Chrome without Vision API timeouts.',
+    });
+  } else if (hasOpenVerb && !actions.some((a) => a.type === 'switch_tab' || a.type === 'minimize_window' || a.type === 'maximize_window')) {
+    // 8. Catalog software / web app launch request
     const matchedApp = findCatalogApp(text);
     if (matchedApp && !actions.some((a) => a.type === 'open_app' && a.target === matchedApp.windowsCommand)) {
       const safeWeb = sanitizeSafeHttpUrl(matchedApp.webUrl);
-      actions.push({
+      const launchAction: AutomationAction = {
         id: makeId('act', actions.length),
         type: 'open_app',
         label: `Launch ${matchedApp.name}`,
@@ -474,7 +827,9 @@ export function parseAutomationCommand(rawText: string): AutomationPlan {
         executionMode: safeWeb ? 'either' : 'local_bridge',
         requiresConfirmation: false,
         reason: matchedApp.note,
-      });
+      };
+      // Launch the app FIRST so any follow-up `type` step runs inside the opened app
+      actions.unshift(launchAction);
     }
   }
 
@@ -510,8 +865,32 @@ export function buildWindowsOpenCommand(action: AutomationAction): string {
       return action.target ? `start "" "${action.target}"` : 'explorer.exe';
     case 'open_url':
       return action.url ? `start "" "${action.url}"` : '';
+    case 'play_youtube':
+      return action.url ? `start "" "${action.url}"` : `start "" "https://www.youtube.com/results?search_query=${encodeURIComponent(action.text || '')}"`;
+    case 'switch_tab':
+      return action.tab
+        ? `py -c "import pyautogui; pyautogui.hotkey('ctrl', '${action.tab}')"`
+        : action.direction === 'prev'
+          ? `py -c "import pyautogui; pyautogui.hotkey('ctrl', 'shift', 'tab')"`
+          : `py -c "import pyautogui; pyautogui.hotkey('ctrl', 'tab')"`;
+    case 'minimize_window':
+      return `py -c "import pyautogui, time; pyautogui.hotkey('alt', 'space'); time.sleep(0.18); pyautogui.press('n')"`;
+    case 'maximize_window':
+      return `py -c "import pyautogui; pyautogui.hotkey('win', 'up')"`;
+    case 'focus_app':
+      return `powershell -command "(New-Object -ComObject WScript.Shell).AppActivate('${(action.target || '').replace(/'/g, '')}')"`;
+    case 'save_file':
+      return action.filename
+        ? `py -c "import pyautogui, time; pyautogui.hotkey('ctrl', 's'); time.sleep(0.8); pyautogui.write(${JSON.stringify(action.filename)}); pyautogui.press('enter')"`
+        : `py -c "import pyautogui; pyautogui.hotkey('ctrl', 's')"`;
     case 'click':
-      return `python -c "import pyautogui; pyautogui.click(${action.x ?? 0}, ${action.y ?? 0})"`;
+      return action.x !== undefined && action.y !== undefined
+        ? `py -c "import pyautogui; pyautogui.click(${action.x}, ${action.y})"`
+        : `py -c "import pyautogui; pyautogui.click()"`;
+    case 'move':
+      return action.x !== undefined && action.y !== undefined
+        ? `py -c "import pyautogui; pyautogui.moveTo(${action.x}, ${action.y}, duration=0.25)"`
+        : `py -c "import pyautogui; pyautogui.moveRel(${action.dx ?? 0}, ${action.dy ?? 0}, duration=0.25)"`;
     case 'type':
       return `python -c "import pyautogui; pyautogui.write(${JSON.stringify(action.text || '')})"`;
     case 'hotkey':

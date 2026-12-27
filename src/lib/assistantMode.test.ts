@@ -38,6 +38,14 @@ test('detectModeCommand recognizes Hinglish and Hindi talk mode commands', () =>
   const b = detectModeCommand('अल्ट्रॉन टॉक मोड चालू करो');
   assert.equal(b.targetMode, 'talk');
   assert.equal(b.isPureSwitch, true);
+
+  const c = detectModeCommand('baat-chit karne ka samay aa gaya');
+  assert.equal(c.targetMode, 'talk');
+  assert.equal(c.isPureSwitch, true);
+
+  const d = detectModeCommand('baat karne wala mode on karo');
+  assert.equal(d.targetMode, 'talk');
+  assert.equal(d.isPureSwitch, true);
 });
 
 test('detectModeCommand recognizes chat mode commands in English, Hinglish, and Hindi', () => {
@@ -75,10 +83,15 @@ test('isScreenQuery detects English, Hinglish, and Hindi screen requests', () =>
   assert.equal(isScreenQuery('Tell me a short joke'), false);
 });
 
-test('buildModeConfirmationReply gives warm human-like boss/sir greetings', () => {
-  assert.match(buildModeConfirmationReply('talk', 'बात करो'), /बॉस|सर/);
-  assert.match(buildModeConfirmationReply('talk', 'baat karo'), /boss|sir/i);
-  assert.match(buildModeConfirmationReply('talk', 'talk mode'), /boss|sir/i);
+test('buildModeConfirmationReply gives warm casual human greetings without repeating sir or boss', () => {
+  const hi = buildModeConfirmationReply('talk', 'बात करो');
+  const hing = buildModeConfirmationReply('talk', 'baat karo');
+  const en = buildModeConfirmationReply('talk', 'talk mode');
+  assert.match(hi, /हाँ|जी|येस/);
+  assert.match(hing, /haan|ji|yes/i);
+  assert.doesNotMatch(hi, /सर|बॉस/);
+  assert.doesNotMatch(hing, /\b(sir|boss)\b/i);
+  assert.doesNotMatch(en, /\b(sir|boss)\b/i);
   assert.match(buildModeConfirmationReply('chat', 'chat mode'), /chat mode/i);
 });
 

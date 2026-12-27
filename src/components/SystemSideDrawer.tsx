@@ -3,6 +3,7 @@ import {
   Brain,
   Database,
   FolderCog,
+  Hand,
   LogOut,
   Monitor,
   MonitorOff,
@@ -36,6 +37,8 @@ interface SystemSideDrawerProps {
   selectedVoiceId: string;
   onSelectVoice: (id: string) => void;
   onToggleScreenShare: () => void;
+  handControlOpen?: boolean;
+  onToggleHandControl?: () => void;
   onOpenTool: (mode: WorkspacePanelMode) => void;
   onSignOut: () => void;
   onClose: () => void;
@@ -44,7 +47,7 @@ interface SystemSideDrawerProps {
 export function SystemSideDrawer({
   open,
   userEmail,
-  geminiConfigured,
+  geminiConfigured: _geminiConfigured,
   nvidiaConfigured,
   elevenLabsConfigured,
   isScreenSharing,
@@ -60,6 +63,8 @@ export function SystemSideDrawer({
   selectedVoiceId,
   onSelectVoice,
   onToggleScreenShare,
+  handControlOpen = false,
+  onToggleHandControl,
   onOpenTool,
   onSignOut,
   onClose,
@@ -72,13 +77,8 @@ export function SystemSideDrawer({
 
   const networkRows = [
     {
-      label: 'Google AI Studio (Gemini)',
-      detail: geminiConfigured ? 'Chat & Screen Vision' : 'Add GEMINI_API_KEY in Secrets',
-      ok: geminiConfigured,
-    },
-    {
-      label: 'NVIDIA Nemotron',
-      detail: nvidiaConfigured ? 'Fallback LLM ready' : 'Optional backup key',
+      label: 'NVIDIA AI (Nemotron & VL)',
+      detail: nvidiaConfigured ? 'Chat & Screen Vision ready' : 'Add NVIDIA_API_KEY in .env',
       ok: nvidiaConfigured,
     },
     {
@@ -176,12 +176,11 @@ export function SystemSideDrawer({
                 <label className="flex flex-col gap-1 font-sans text-[11px] text-[#cbd5e1]">
                   AI Engine
                   <select
-                    value={providerPref}
+                    value={providerPref === 'gemini' ? 'nvidia' : providerPref}
                     onChange={(e) => onChangeProviderPref(e.target.value as AiProviderPref)}
                     className="px-3 py-2 rounded-xl bg-[#14070a] border border-white/15 text-xs text-white focus:outline-none focus:border-[#ff6b6b] cursor-pointer"
                   >
-                    <option value="auto">Auto (Gemini for Screen Vision)</option>
-                    <option value="gemini">Google AI Studio (Gemini)</option>
+                    <option value="auto">Auto (NVIDIA Vision + Nemotron)</option>
                     <option value="nvidia">NVIDIA Nemotron</option>
                   </select>
                 </label>
@@ -203,6 +202,25 @@ export function SystemSideDrawer({
                     {isScreenSharing ? 'ON' : 'OFF'}
                   </span>
                 </button>
+
+                {onToggleHandControl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleHandControl();
+                      onClose();
+                    }}
+                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#14070a] hover:bg-white/8 border border-white/12 text-xs text-white cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Hand className={`w-4 h-4 ${handControlOpen ? 'text-[#4ade80]' : 'text-[#ff6b6b]'}`} aria-hidden="true" />
+                      Hand Gestures
+                    </span>
+                    <span className={`font-mono text-[10px] ${handControlOpen ? 'text-[#4ade80]' : 'text-[#94a3b8]'}`}>
+                      {handControlOpen ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                )}
 
                 {voiceOptions.length > 0 && (
                   <label className="flex flex-col gap-1 font-sans text-[11px] text-[#cbd5e1]">

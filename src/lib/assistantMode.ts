@@ -9,7 +9,13 @@ export interface ModeCommandResult {
 const TALK_MODE_PATTERNS: RegExp[] = [
   /\b(?:switch|change|set|put|turn|go|convert)\s+(?:your\s+|the\s+|my\s+)?(?:mode\s+)?(?:from\s+chat(?:\s+mode)?\s+)?(?:to|in|into)\s+(?:talk(?:ing)?|voice|speak(?:ing)?|audio|call)(?:\s+mode)?\b/gi,
   /\bchat(?:\s+mode)?\s+(?:se|to)\s+talk(?:ing)?(?:\s+mode)?\b/gi,
-  /\b(?:talk(?:ing)?|voice|speak(?:ing)?|audio|call)\s+mode(?:\s+(?:on|mein|me|karo|kar\s*do|please|plz|aa\s*jao|convert\s*ho\s*jao))?\b/gi,
+  /\b(?:talk(?:ing)?|voice|speak(?:ing)?|audio|call)\s+mode(?:\s+(?:on|mein|me|karo|kar\s*do|please|plz|aa\s*jao|chalu|convert\s*ho\s*jao))?\b/gi,
+  /\bbaat[\s-]*karne\s+wala\s+mode(?:\s+(?:on|chalu|karo|kar\s*do|mein|me|please|plz))?\b/gi,
+  /\bbaat[\s-]*wala\s+mode(?:\s+(?:on|chalu|karo|kar\s*do|mein|me))?\b/gi,
+  /\bbaat[\s-]*(?:chit|cheet)\s+(?:karne\s+)?ka\s+(?:samay|time|waqt)(?:\s+aa\s*gaya(?:\s+hai)?|\s+ho\s*gaya(?:\s+hai)?)?\b/gi,
+  /\bbaat\s+karne\s+ka\s+(?:samay|time|waqt)(?:\s+aa\s*gaya(?:\s+hai)?|\s+ho\s*gaya(?:\s+hai)?)?\b/gi,
+  /\b(?:chalo|aao)\s+baat[\s-]*(?:chit|cheet)?\s*(?:karte\s*hain|karein|shuru\s*karo|karo)\b/gi,
+  /\bbaat[\s-]*(?:chit|cheet)?\s+shuru\s+(?:karo|kar\s*do|karte\s*hain)\b/gi,
   /\b(?:real[\s-]?time\s+(?:baat|talk|voice)|live\s+(?:baat|talk|call|voice))\b/gi,
   /\b(?:start|begin)\s+(?:talking|call)\b/gi,
   /\bturn\s+on\s+(?:the\s+)?voice\b/gi,
@@ -17,6 +23,9 @@ const TALK_MODE_PATTERNS: RegExp[] = [
   /\b(?:bol\s*ke|bolkar|awaaz\s*(?:on|se)|awaz\s*(?:on|se))\s*(?:answer|reply|batao|baat\s*karo)?\b/gi,
   /\b(?:mujhe\s+|mujhse\s+)?baat(?:cheet|chit)?\s+(?:karo|karni|karna|kare|karne)\b/gi,
   /(?:चैट\s*मोड\s*से\s*)?(?:टॉक|टॉकिंग|वॉयस|वॉइस|कॉल)\s*मोड(?:\s*(?:में|मे|ऑन|चालू|करो|कर\s*दो|आ\s*जाओ|बदलो))?/g,
+  /बात\s*करने\s*वाला\s*मोड(?:\s*(?:ऑन|चालू|करो|कर\s*दो))?/g,
+  /बात(?:\s*[-–]?\s*चीत)?\s*करने\s*का\s*(?:समय|टाइम|वक्त)(?:\s*आ\s*गया(?:\s*है)?|\s*हो\s*गया(?:\s*है)?)?/g,
+  /(?:चलो\s+)?बात(?:\s*[-–]?\s*चीत)?\s*(?:करते\s*हैं|शुरू\s*करो)/g,
   /(?:मुझसे\s+)?(?:बातचीत|बात)\s*(?:करो|करनी|करने(?:\s*के\s*लिए)?)/g,
   /(?:बोल\s*के|बोलकर)\s*(?:बताओ|आंसर\s*दो|जवाब\s*दो|बात\s*करो)?/g,
 ];
@@ -29,9 +38,9 @@ const CHAT_MODE_PATTERNS: RegExp[] = [
   /\b(?:answer|reply)\s+(?:only\s+)?in\s+(?:chat|text)\b/gi,
   /\b(?:turn\s+off\s+(?:the\s+)?voice|end\s+(?:the\s+)?call|hang\s+up)\b/gi,
   /\bstop\s+(?:talking|speaking)\b/gi,
-  /\b(?:chup\s+ho\s+jao|sirf\s+chat|sirf\s+likh\s*ke|likh\s*ke\s*batao|likhkar\s*batao|awaaz\s*band|awaz\s*band|call\s*band)\b/gi,
+  /\b(?:baat\s+band\s+karo|so\s+jao|chup\s+ho\s+jao|sirf\s+chat|sirf\s+likh\s*ke|likh\s*ke\s*batao|likhkar\s*batao|awaaz\s*band|awaz\s*band|call\s*band)\b/gi,
   /(?:टॉक\s*मोड\s*से\s*)?(?:चैट|टेक्स्ट|साइलेंट|म्यूट)\s*मोड(?:\s*(?:में|मे|ऑन|चालू|करो|कर\s*दो|आ\s*जाओ))?/g,
-  /(?:सिर्फ\s*चैट|चुप\s*हो\s*जाओ|लिख\s*के\s*बताओ|लिखकर\s*बताओ|आवाज़\s*बंद|आवाज\s*बंद|कॉल\s*बंद)/g,
+  /(?:बात\s*बंद\s*करो|सिर्फ\s*चैट|चुप\s*हो\s*जाओ|लिख\s*के\s*बताओ|लिखकर\s*बताओ|आवाज़\s*बंद|आवाज\s*बंद|कॉल\s*बंद)/g,
 ];
 
 const FILLER_CLEANUP =
@@ -111,10 +120,11 @@ export function detectModeCommand(input: string): ModeCommandResult {
 }
 
 const SCREEN_QUERY_PATTERNS: RegExp[] = [
-  /\b(?:what(?:'s|s|\s+is)|show|read|check|see|look(?:\s+at)?|watch|explain|describe|analyze|analyse|debug|fix|help(?:\s+me)?\s+with)\b.{0,28}\b(?:my\s+|the\s+|this\s+)?screen\b/i,
-  /\b(?:on|in)\s+(?:my|the|this)\s+screen\b/i,
-  /\b(?:screen\s+(?:dekho|dekh|batao|padho|check|pe|par|share|capture|read))\b/i,
-  /\b(?:meri|mere)\s+screen\b/i,
+  /\b(?:what(?:'s|s|\s+is)|show|read|check|see|look(?:\s+at)?|watch|explain|describe|analyze|analyse|debug|fix|help(?:\s+me)?\s+with)\b.{0,28}\b(?:my\s+|the\s+|this\s+)?(?:scree?n|pc|laptop|desktop|chrome|browser)\b/i,
+  /\b(?:on|in)\s+(?:my|the|this)\s+(?:scree?n|pc|laptop|desktop|chrome|browser)\b/i,
+  /\b(?:(?:scree?n|chrome|browser|laptop|pc)\s+(?:dekho|dekh|batao|padho|check|pe|par|pr|share|capture|read|kya))\b/i,
+  /\b(?:meri|mere)\s+(?:scree?n|pc|laptop|chrome)\b/i,
+  /\b(?:take|tec|grab|capture)\s+(?:a\s+)?(?:screenshot|screen\s*shorts?)\b|\b(?:screenshot|screen\s*shorts?)\s+(?:lo|le|dekho|batao)\b/i,
   /\bwhat\s+am\s+i\s+(?:looking\s+at|seeing|viewing|working\s+on)\b/i,
   /(?:मेरे|मेरी|अभी)?\s*स्क्रीन\s*(?:पे|पर|को)?\s*(?:क्या|देखो|देख|बताओ|पढ़ो|चेक)/i,
   /स्क्रीन\s*पर\s*क्या\s*चल\s*रहा/i,
@@ -135,21 +145,21 @@ export function isDevanagariOrHinglish(input: string): boolean {
 }
 
 const TALK_GREETINGS_HINGLISH = [
-  'Yes boss! Kaise ho? Boliye aaj kya kaam karna hai, main poori tarah ready hoon.',
-  'Haan ji sir! Kaise yaad kiya mujhe? Bataiye aaj kis cheez pe kaam shuru karein?',
-  'Yes sir, line open hai! Boliye kya chal raha hai, aaj kya banana ya solve karna hai?',
+  'Haan, bolo! Kya kar rahe ho abhi?',
+  'Ji, sun raha hoon. Batao kya baat karni hai?',
+  'Yes, aa gaya! Kya scene hai, bolo?',
 ];
 
 const TALK_GREETINGS_HINDI = [
-  'यस बॉस! कैसे हो? चलिए बताइए आज कैसे काम करना है, मैं पूरी तरह सुन रहा हूँ।',
-  'हाँ जी सर! बताइए कैसे याद किया? आज क्या काम करना है या क्या जानना चाहते हैं?',
-  'जी बॉस, आवाज़ बिल्कुल क्लियर है! बोलिए आज क्या प्लान है?',
+  'हाँ, बोलो! क्या कर रहे हो अभी?',
+  'जी, सुन रहा हूँ। बताओ क्या बात करनी है?',
+  'येस, आ गया! बोलो आज क्या प्लान है?',
 ];
 
 const TALK_GREETINGS_ENGLISH = [
-  'Yes boss, I am right here! How are you doing, and what are we tackling today?',
-  'Right here, sir! Good to hear your voice—what would you like to work on?',
-  'Online and listening, boss. Tell me what you need and we will handle it together.',
+  'Yes, I am listening! What are you up to?',
+  'Hey, I am right here. What is on your mind?',
+  'Talk mode is on. Go ahead, I am listening!',
 ];
 
 let greetingCursor = 0;
@@ -170,18 +180,18 @@ export function buildModeConfirmationReply(targetMode: AssistantMode, userInput:
     return pickNext(TALK_GREETINGS_ENGLISH);
   }
 
-  if (useHindi) return 'जी बॉस, चैट मोड ऑन है। अब मैं सिर्फ लिखकर जवाब दूँगा।';
-  if (useHinglish) return 'Ji boss, chat mode on hai. Ab main sirf likh ke jawab dunga.';
-  return 'Got it, boss. Chat mode active—text replies only from here.';
+  if (useHindi) return 'ठीक है, चैट मोड ऑन है। अब मैं सिर्फ लिखकर जवाब दूँगा।';
+  if (useHinglish) return 'Theek hai, chat mode on hai. Ab sirf likh ke jawab dunga.';
+  return 'Got it. Chat mode active—text replies only from here.';
 }
 
 export function buildScreenNotSharedReply(userInput: string): string {
   const useHindi = /[\u0900-\u097F]/.test(userInput);
   const useHinglish = !useHindi && isDevanagariOrHinglish(userInput);
 
-  if (useHindi) return 'बॉस, आपकी स्क्रीन देखने के लिए ऊपर SHARE SCREEN दबाइए, फिर मैं तुरंत देख कर मदद करता हूँ।';
-  if (useHinglish) return 'Boss, screen dekhne ke liye upar SHARE SCREEN dabaiye, phir main turant dekh ke madad karta hoon.';
-  return 'Click Share Screen above, boss, and I will look right at your display and help.';
+  if (useHindi) return 'स्क्रीन देखने के लिए ऊपर Screen बटन दबाओ, फिर मैं तुरंत देखकर बताता हूँ।';
+  if (useHinglish) return 'Screen dekhne ke liye upar Screen icon dabao, phir main turant dekh ke batata hoon.';
+  return 'Tap the Screen icon above and I will look right at your display.';
 }
 
 export type UiWorkspaceMode = 'core' | 'research';
@@ -245,12 +255,12 @@ export function buildResearchModeReply(targetUiMode: UiWorkspaceMode, userInput:
   const useHinglish = !useHindi && isDevanagariOrHinglish(userInput);
 
   if (targetUiMode === 'research') {
-    if (useHindi) return 'जी बॉस, रिसर्च मोड (Deep Overdrive) एक्टिव है। न्यूरल प्रोजेक्शन और डीप एनालिसिस ऑन हो चुके हैं।';
-    if (useHinglish) return 'Ji boss, Research Mode (Deep Overdrive) active hai! Neural projection aur deep analysis ready hain.';
-    return 'Research Mode engaged, boss. Deep Overdrive neural projection and analytical synthesis are active.';
+    if (useHindi) return 'रिसर्च मोड ऑन है। बताओ किस चीज़ को गहराई से देखना है?';
+    if (useHinglish) return 'Research Mode on hai! Batao kis cheez ko deep mein dekhna hai?';
+    return 'Research Mode active. What would you like to dig into?';
   }
 
-  if (useHindi) return 'जी बॉस, वापस नॉर्मल कोर मोड में आ गए हैं।';
-  if (useHinglish) return 'Ji boss, wapas normal Core Mode mein aa gaye hain.';
-  return 'Returning to Cognitive Core mode, boss.';
+  if (useHindi) return 'ठीक है, वापस सिंपल मोड में आ गए।';
+  if (useHinglish) return 'Theek hai, wapas normal simple mode mein aa gaye.';
+  return 'Back to the minimal dynamic island.';
 }

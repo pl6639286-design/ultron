@@ -1,5 +1,6 @@
 import {
   BrainCircuit,
+  Hand,
   Menu,
   Mic,
   MicOff,
@@ -62,6 +63,8 @@ interface CognitiveCoreViewProps {
   onToggleVoiceMode: () => void;
   onToggleListen: () => void;
   onToggleScreenShare: () => void;
+  handControlOpen?: boolean;
+  onToggleHandControl?: () => void;
   onSendCommand: (text: string) => void;
   onTerminate: () => void;
   onSignOut: () => void;
@@ -103,6 +106,8 @@ export function CognitiveCoreView({
   onToggleVoiceMode,
   onToggleListen,
   onToggleScreenShare,
+  handControlOpen = false,
+  onToggleHandControl,
   onSendCommand,
   onOpenHistoryDrawer,
   onOpenSystemDrawer,
@@ -184,10 +189,27 @@ export function CognitiveCoreView({
 
         {/* Right Separate Side Panel Trigger (Logo + Memory + Network) */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {onToggleHandControl && (
+            <button
+              type="button"
+              onClick={onToggleHandControl}
+              aria-label={handControlOpen ? 'Close hand gesture control' : 'Open hand gesture control'}
+              aria-pressed={handControlOpen}
+              title={handControlOpen ? 'Hand Control Active' : 'Hand Gesture Control'}
+              className={`p-2 rounded-full border backdrop-blur-md transition-colors cursor-pointer ${
+                handControlOpen
+                  ? 'bg-[#b91c1c]/70 border-[#ff6b6b]/80 text-white'
+                  : 'bg-black/45 hover:bg-black/65 border-white/12 text-[#e2e8f0] hover:text-white'
+              }`}
+            >
+              <Hand className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleScreenShare}
-            aria-label={isScreenSharing ? 'Stop screen sharing' : 'Share screen for Gemini vision'}
+            aria-label={isScreenSharing ? 'Stop screen sharing' : 'Share screen for NVIDIA vision'}
             title={isScreenSharing ? 'Screen Vision Live' : 'Share Screen'}
             className={`p-2 rounded-full border backdrop-blur-md transition-colors cursor-pointer ${
               isScreenSharing

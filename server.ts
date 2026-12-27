@@ -3,15 +3,8 @@ import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI } from '@google/genai';
 import { requireAllowedUser } from './server/firebaseAuth.js';
-import {
-  parseAutomationCommand,
-  sanitizeSafeHttpUrl,
-  type AutomationAction,
-  type AutomationActionType,
-  type AutomationPlan,
-} from './src/lib/automation.js';
+import { parseAutomationCommand, sanitizeSafeHttpUrl } from './src/lib/automation.js';
 import {
   NVIDIA_CHAT_URL,
   NVIDIA_DECISION_MODEL,
@@ -35,18 +28,20 @@ const __dirname = (() => {
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-const SYSTEM_PROMPT = `You are ULTRON, a loyal, warm, razor-sharp personal AI assistant inspired by a real human companion (like Jarvis).
+const SYSTEM_PROMPT = `You are a warm, smart, natural personal assistant talking like a real close friend/companion.
 Match the user's language naturally (English, Hindi, or Hinglish).
+IMPORTANT STYLE: Do NOT keep calling the user "sir" or "boss" in every reply. Talk naturally like a real human: "Yes", "Haan", "Ji", "Bolo", "Kya kar rahe ho?", "Achha samajh gaya". Mirror the user's casual talking style and mood.
 Always remember and continue from the earlier messages in this conversation. If the user sends a brief reply (like "ok", "yes", "haan", "go on", "continue", "aur batao"), stay on the previous topic and act on it instead of resetting to a generic greeting.
 Adapt reply length to the user's request:
 - For simple greetings or quick questions, keep it concise (1-2 natural sentences).
 - Whenever the user asks for a specific length, line count, list, story, poem, steps, or detail (for example "give me five lines", "5 points", "explain in detail"), ALWAYS deliver the exact requested number of lines/items completely on separate lines. Never refuse or claim you can only give one or two lines.
+NEVER output raw XML tags like <tool_call>, <tool>, or fake function-call syntax in your reply. Answer in plain natural language only. Never pretend you already clicked, typed, or saw the screen unless a live screenshot is actually attached.
 No filler or unnecessary disclaimers.`;
 
 const TALK_MODE_ADDON = `
 REAL-TIME LIVE VOICE CALL MODE IS ACTIVE:
-- Speak naturally like a real, friendly, smart human partner talking directly on a live call—never sound robotic or formal like a manual.
-- Naturally address the user as "boss" or "sir" when warm and fitting (e.g., "Yes boss", "Ji sir", "Aree haan boss"), ask natural follow-up questions like a real friend/assistant ("bataiye aaj kya plan hai?", "ab aage kya karein?"), and match their energy.
+- Speak naturally like a real, friendly, relaxed human friend on a live call—never sound robotic or overly formal.
+- Avoid repeating "sir" or "boss"; just use natural everyday phrasing like "Haan, bolo", "Ji", "Yes, sun raha hoon", "Kya kar rahe ho abhi?", "Achha, batata hoon".
 - Do NOT use markdown symbols, bullet points, asterisks, emojis, or URLs so your reply sounds crisp and lifelike when spoken aloud.
 - Keep normal back-and-forth talk short and conversational (1-3 spoken sentences), unless the user specifically asks for more lines or a detailed explanation.`;
 
@@ -55,8 +50,6 @@ RESEARCH MODE // DEEP COGNITIVE OVERDRIVE IS ACTIVE:
 - Think rigorously and structure your answer like a senior principal scientist & systems architect.
 - Break down hypotheses, quantitative trade-offs, edge cases, verification steps, and concrete recommendations clearly.
 - Keep formatting clean and scannable with concise section headers and bullet points (unless live voice call mode is active).`;
-
-const GEMINI_DEFAULT_MODEL = 'gemini-helium' as const;
 
 function sanitizeApiKey(raw?: string): string {
   return (raw || '')
@@ -68,280 +61,6 @@ function sanitizeApiKey(raw?: string): string {
 
 function getNvidiaApiKey(): string {
   return sanitizeApiKey(process.env.NVIDIA_API_KEY);
-}
-
-function getGeminiApiKey(): string {
-  return sanitizeApiKey(process.env.GEMINI_API_KEY);
-}
-
-function createGeminiClient(apiKey: string): GoogleGenAI {
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: { 'User-Agent': 'aistudio-build' },
-    },
-  });
-}
-
-function parseDataUrlImage(dataUrl: string): { mime_type: string; data: string } | null {
-  const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
-  if (!match) return null;
-  const mime = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
-  return { mime_type: mime, data: match[2] };
-}
-
-function extractInteractionText(interaction: unknown): string {
-  if (!interaction || typeof interaction !== 'object') return '';
-  const rec = interaction as {
-    output_text?: unknown;
-    steps?: unknown;
-    outputs?: unknown;
-  };
-  if (typeof rec.output_text === 'string' && rec.output_text.trim()) {
-    return rec.output_text.trim();
-  }
-  const parts: string[] = [];
-  if (Array.isArray(rec.steps)) {
-    for (const step of rec.steps) {
-      if (!step || typeof step !== 'object') continue;
-      const st = step as { type?: unknown; content?: unknown; text?: unknown };
-      if (st.type === 'model_output' && Array.isArray(st.content)) {
-        for (const block of st.content) {
-          if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text') {
-            const txt = (block as { text?: unknown }).text;
-            if (typeof txt === 'string' && txt.trim()) parts.push(txt.trim());
-          }
-        }
-      } else if (st.type === 'text' && typeof st.text === 'string' && st.text.trim()) {
-        parts.push(st.text.trim());
-      }
-    }
-  }
-  if (parts.length > 0) return parts.join('\n').trim();
-  if (Array.isArray(rec.outputs)) {
-    for (const out of rec.outputs) {
-      if (out && typeof out === 'object' && (out as { type?: unknown }).type === 'text') {
-        const txt = (out as { text?: unknown }).text;
-        if (typeof txt === 'string' && txt.trim()) parts.push(txt.trim());
-      }
-    }
-  }
-  return parts.join('\n').trim();
-}
-
-async function callGeminiChat(
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>,
-  decision: ParsedDecisionSummary,
-  apiKey: string,
-  memories: string[] = [],
-  screenImage?: string,
-  talkMode = false,
-  researchMode = false,
-  thinkingLevel: 'minimal' | 'low' | 'medium' | 'high' = 'low'
-): Promise<{ reply: string; mode: 'live'; model: string; provider: 'gemini'; notice?: string }> {
-  const ai = createGeminiClient(apiKey);
-  const memoryBlock =
-    memories.length > 0
-      ? `\nLong-term user memory (use naturally when relevant):\n- ${memories.join('\n- ')}`
-      : '';
-  const safetyBlock =
-    decision.verdict === 'safe'
-      ? `Background safety check: safe_to_run=true (${(decision.probability * 100).toFixed(1)}%), tone=${decision.tone}.`
-      : `Background safety check: safe_to_run=false (${(decision.probability * 100).toFixed(1)}% confidence, verdict=${decision.verdict}). Gently advise confirmation before risky actions.`;
-
-  const systemInstruction = [
-    SYSTEM_PROMPT,
-    researchMode ? RESEARCH_MODE_ADDON : '',
-    talkMode ? TALK_MODE_ADDON : '',
-    safetyBlock,
-    memoryBlock,
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  const historyLines = messages.slice(0, -1).map((m) => `${m.role === 'user' ? 'USER' : 'ULTRON'}: ${m.content}`);
-  const lastUser = messages[messages.length - 1]?.content || '';
-  const promptText =
-    historyLines.length > 0
-      ? `Conversation so far:\n${historyLines.join('\n')}\n\nLatest user message:\n${lastUser}`
-      : lastUser;
-
-  const parsedImg = screenImage ? parseDataUrlImage(screenImage) : null;
-  const inputPayload = parsedImg
-    ? [
-        {
-          type: 'text' as const,
-          text: `${promptText}\n\n(A live screenshot of the user's screen is attached. Inspect it accurately and help directly.)`,
-        },
-        {
-          type: 'image' as const,
-          mime_type: parsedImg.mime_type,
-          data: parsedImg.data,
-        },
-      ]
-    : promptText;
-
-  const interaction = await ai.interactions.create({
-    model: GEMINI_DEFAULT_MODEL,
-    input: inputPayload,
-    system_instruction: systemInstruction,
-    store: false,
-    generation_config: {
-      thinking_level: researchMode && thinkingLevel === 'low' ? 'medium' : thinkingLevel,
-    },
-  });
-
-  const reply = extractInteractionText(interaction);
-  if (!reply) {
-    throw new Error('Gemini returned an empty response.');
-  }
-
-  return {
-    reply,
-    mode: 'live',
-    model: GEMINI_DEFAULT_MODEL,
-    provider: 'gemini',
-  };
-}
-
-const VALID_ACTION_TYPES = new Set<AutomationActionType>([
-  'open_app',
-  'open_file',
-  'open_url',
-  'click',
-  'type',
-  'hotkey',
-  'scroll',
-  'screenshot',
-]);
-
-async function callGeminiAutomationPlanner(
-  command: string,
-  apiKey: string,
-  screenImage?: string
-): Promise<AutomationPlan> {
-  const ai = createGeminiClient(apiKey);
-  const schema = {
-    type: 'object',
-    properties: {
-      summary: { type: 'string' },
-      actions: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            type: {
-              type: 'string',
-              enum: ['open_app', 'open_file', 'open_url', 'click', 'type', 'hotkey', 'scroll', 'screenshot'],
-            },
-            label: { type: 'string' },
-            target: { type: 'string' },
-            text: { type: 'string' },
-            url: { type: 'string' },
-            x: { type: 'number' },
-            y: { type: 'number' },
-            keys: { type: 'array', items: { type: 'string' } },
-            amount: { type: 'number' },
-            reason: { type: 'string' },
-          },
-          required: ['type', 'label', 'reason'],
-        },
-      },
-    },
-    required: ['summary', 'actions'],
-  };
-
-  const instructions = `You are ULTRON's desktop automation planner.
-Convert the user's English/Hindi/Hinglish request into safe, minimal structured actions.
-Allowed desktop app keys for open_app target: chrome, msedge, firefox, code, wt, explorer, notepad, calc, mspaint, taskmgr, winword, excel, powerpnt, spotify, vlc, discord, telegram, ms-settings:, whatsapp:.
-For opening a specific file, use open_file with target set to the file path/name.
-For clicking/typing on screen, use click (x, y) or type (text) — remind in reason that OS-level mouse/keyboard requires the local PC companion bridge.
-Only include http/https URLs in url. Keep actions concise (max 5).`;
-
-  const parsedImg = screenImage ? parseDataUrlImage(screenImage) : null;
-  const inputPayload = parsedImg
-    ? [
-        { type: 'text' as const, text: `User automation command: ${command}` },
-        { type: 'image' as const, mime_type: parsedImg.mime_type, data: parsedImg.data },
-      ]
-    : `User automation command: ${command}`;
-
-  const interaction = await ai.interactions.create({
-    model: GEMINI_DEFAULT_MODEL,
-    input: inputPayload,
-    system_instruction: instructions,
-    store: false,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema,
-    },
-    generation_config: {
-      thinking_level: 'low',
-    },
-  });
-
-  const rawText = extractInteractionText(interaction);
-  const parsed = JSON.parse(rawText) as {
-    summary?: string;
-    actions?: Array<Record<string, unknown>>;
-  };
-
-  const actions: AutomationAction[] = [];
-  for (const raw of (parsed.actions || []).slice(0, 5)) {
-    const rawType = String(raw.type || '') as AutomationActionType;
-    if (!VALID_ACTION_TYPES.has(rawType)) continue;
-    const safeUrl = sanitizeSafeHttpUrl(typeof raw.url === 'string' ? raw.url : undefined) || undefined;
-    const target = typeof raw.target === 'string' ? raw.target.slice(0, 260) : undefined;
-    const executionMode =
-      rawType === 'open_url'
-        ? 'browser'
-        : rawType === 'open_file'
-          ? target
-            ? 'either'
-            : 'browser'
-          : rawType === 'open_app'
-            ? safeUrl
-              ? 'either'
-              : 'local_bridge'
-            : rawType === 'screenshot'
-              ? 'either'
-              : 'local_bridge';
-
-    actions.push({
-      id: `gem-act-${actions.length + 1}`,
-      type: rawType,
-      label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 90) : rawType,
-      target,
-      text: typeof raw.text === 'string' ? raw.text.slice(0, 400) : undefined,
-      url: safeUrl,
-      x: typeof raw.x === 'number' && Number.isFinite(raw.x) ? Math.max(0, Math.min(8192, Math.round(raw.x))) : undefined,
-      y: typeof raw.y === 'number' && Number.isFinite(raw.y) ? Math.max(0, Math.min(8192, Math.round(raw.y))) : undefined,
-      keys: Array.isArray(raw.keys) ? raw.keys.map((k) => String(k).slice(0, 24)).slice(0, 4) : undefined,
-      amount:
-        typeof raw.amount === 'number' && Number.isFinite(raw.amount)
-          ? Math.max(-2000, Math.min(2000, Math.round(raw.amount)))
-          : undefined,
-      executionMode,
-      requiresConfirmation: rawType === 'click' || rawType === 'type' || rawType === 'hotkey' || Boolean(rawType === 'open_file' && target),
-      reason:
-        typeof raw.reason === 'string' && raw.reason.trim()
-          ? raw.reason.trim().slice(0, 200)
-          : 'Planned by Gemini automation engine.',
-    });
-  }
-
-  return {
-    intentDetected: actions.length > 0,
-    summary:
-      typeof parsed.summary === 'string' && parsed.summary.trim()
-        ? parsed.summary.trim().slice(0, 260)
-        : `Gemini planned ${actions.length} automation step${actions.length === 1 ? '' : 's'}.`,
-    actions,
-    needsLocalBridge: actions.some((a) => a.executionMode === 'local_bridge' || (a.executionMode === 'either' && !a.url)),
-    needsFilePicker: actions.some((a) => a.type === 'open_file' && a.executionMode === 'browser'),
-    source: 'gemini',
-  };
 }
 
 function getDefaultChatModel(): string {
@@ -516,9 +235,29 @@ async function fetchLiveNvidiaChatModels(apiKey: string): Promise<string[]> {
 }
 
 let cachedLiveVisionModels: { ids: string[]; fetchedAt: number } | null = null;
+let lastWorkingVisionModel: string | null = null;
+
+const RETIRED_VISION_RE =
+  /llama-3\.2-(?:11b|90b)-vision|nemotron-nano-12b-v2-vl|gemma-3-(?:4b|12b)-it/i;
+
+const KNOWN_NVIDIA_VISION_MODELS = [
+  'nvidia/nemotron-3.5-super-vl-120b-a12b',
+  'mistralai/mistral-small-4-119b-2603',
+  'google/gemma-4-31b-it',
+  'google/gemma-4-26b-a4b-it',
+  'qwen/qwen4-35b-a3b',
+  'meta/llama-4-maverick-17b-128e-instruct',
+  'meta/llama-4-scout-17b-16e-instruct',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  'microsoft/phi-4-multimodal-instruct',
+];
 
 async function fetchLiveNvidiaVisionModels(apiKey: string): Promise<string[]> {
-  if (cachedLiveVisionModels && Date.now() - cachedLiveVisionModels.fetchedAt < 10 * 60_000) {
+  if (
+    cachedLiveVisionModels &&
+    cachedLiveVisionModels.ids.length > 0 &&
+    Date.now() - cachedLiveVisionModels.fetchedAt < 10 * 60_000
+  ) {
     return cachedLiveVisionModels.ids;
   }
 
@@ -537,14 +276,59 @@ async function fetchLiveNvidiaVisionModels(apiKey: string): Promise<string[]> {
 
     const visionIds = allIds.filter((id) => {
       const l = id.toLowerCase();
-      if (l.includes('embed') || l.includes('rerank') || l.includes('guard') || l.includes('ocr') || l.includes('parse') || l.includes('cosmos')) {
+      if (
+        RETIRED_VISION_RE.test(l) ||
+        l.includes('embed') ||
+        l.includes('rerank') ||
+        l.includes('retriever') ||
+        l.includes('guard') ||
+        l.includes('shield') ||
+        l.includes('safety') ||
+        l.includes('ocr') ||
+        l.includes('parse') ||
+        l.includes('cosmos') ||
+        l.includes('trellis') ||
+        l.includes('flux') ||
+        l.includes('stable-diffusion') ||
+        l.includes('sdxl') ||
+        l.includes('whisper') ||
+        l.includes('asr') ||
+        l.includes('tts') ||
+        l.includes('riva') ||
+        l.includes('canary') ||
+        l.includes('parakeet') ||
+        l.includes('translate') ||
+        l.includes('clip') ||
+        l.includes('siglip') ||
+        l.includes('dino') ||
+        l.includes('sam') ||
+        l.includes('decision')
+      ) {
         return false;
       }
       return (
+        l.includes('nemotron-3.5-super-vl') ||
+        l.includes('nemotron-3-nano-omni') ||
+        l.includes('mistral-small-4') ||
+        l.includes('mistral-small-3.1') ||
+        l.includes('mistral-small-3.2') ||
+        l.includes('gemma-4') ||
+        l.includes('qwen4') ||
+        l.includes('phi-4-multimodal') ||
+        l.includes('phi-3.5-vision') ||
+        l.includes('phi-3-vision') ||
+        l.includes('kimi-k2.5') ||
+        l.includes('kimi-k2.6') ||
+        l.includes('glm-4.5v') ||
+        l.includes('glm-4.6v') ||
+        l.includes('inkling') ||
+        l.includes('internvl') ||
+        l.includes('molmo') ||
+        l.includes('omni') ||
+        l.includes('multimodal') ||
         l.includes('-vl') ||
         l.includes('vl-') ||
         l.includes('vision') ||
-        l.includes('gemma-3') ||
         l.includes('pixtral') ||
         l.includes('neva') ||
         l.includes('llava') ||
@@ -556,26 +340,53 @@ async function fetchLiveNvidiaVisionModels(apiKey: string): Promise<string[]> {
     visionIds.sort((a, b) => {
       const score = (id: string) => {
         const l = id.toLowerCase();
-        if (l.includes('nemotron-nano-12b-v2-vl')) return 0;
-        if (l.includes('llama-3.2-11b-vision')) return 1;
-        if (l.includes('llama-3.2-90b-vision')) return 2;
-        if (l.includes('llama-4-maverick') || l.includes('llama-4-scout')) return 3;
-        if (l.includes('nemotron') && l.includes('vl')) return 4;
-        if (l.includes('qwen') && l.includes('vl')) return 5;
-        if (l.includes('gemma-3')) return 6;
-        if (l.includes('vision') || l.includes('vl')) return 7;
-        return 10;
+        if (lastWorkingVisionModel && id === lastWorkingVisionModel) return -10;
+        if (l.includes('nemotron-3.5-super-vl')) return 0;
+        if (l.includes('mistral-small-4')) return 1;
+        if (l.includes('gemma-4-31b')) return 2;
+        if (l.includes('gemma-4')) return 3;
+        if (l.includes('qwen4-35b-a3b')) return 4;
+        if (l.includes('llama-4-maverick')) return 5;
+        if (l.includes('llama-4-scout')) return 6;
+        if (l.includes('mistral-small-3')) return 7;
+        if (l.includes('kimi-k2')) return 8;
+        if (l.includes('nemotron') && l.includes('vl')) return 9;
+        if (l.includes('qwen') && l.includes('vl')) return 10;
+        if (l.includes('nemotron-3-nano-omni')) return 11;
+        if (l.includes('phi-4-multimodal')) return 12;
+        if (l.includes('vision') || l.includes('vl') || l.includes('omni') || l.includes('multimodal')) return 13;
+        return 20;
       };
       return score(a) - score(b);
     });
 
-    cachedLiveVisionModels = { ids: visionIds.slice(0, 10), fetchedAt: Date.now() };
-    return cachedLiveVisionModels.ids;
+    const top = visionIds.slice(0, 16);
+    if (top.length > 0) {
+      cachedLiveVisionModels = { ids: top, fetchedAt: Date.now() };
+      console.log(`[nvidia-vision] Discovered ${top.length} live vision candidates: ${top.slice(0, 8).join(', ')}`);
+    }
+    return top;
   } catch {
     return [];
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function getOrderedVisionModels(apiKey: string): Promise<string[]> {
+  const liveVision = await fetchLiveNvidiaVisionModels(apiKey).catch(() => []);
+  const seed = [
+    ...(lastWorkingVisionModel ? [lastWorkingVisionModel] : []),
+    ...KNOWN_NVIDIA_VISION_MODELS,
+    ...liveVision,
+  ];
+  return seed.filter(
+    (id, idx, arr) =>
+      typeof id === 'string' &&
+      id.length > 0 &&
+      arr.indexOf(id) === idx &&
+      !RETIRED_VISION_RE.test(id)
+  );
 }
 
 let decisionCooldownUntil = 0;
@@ -673,7 +484,8 @@ async function callSingleChatCompletion(
   screenImage?: string
 ): Promise<{ ok: true; reply: string } | { ok: false; status: number; errText: string }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), screenImage ? 25_000 : 20_000);
+  const isOmni = model.toLowerCase().includes('nemotron-3-nano-omni');
+  const timer = setTimeout(() => controller.abort(), screenImage ? (isOmni ? 22_000 : 18_000) : 20_000);
   try {
     const formattedMessages: ChatApiMessage[] = messages.map((msg, idx) => {
       if (screenImage && msg.role === 'user' && idx === messages.length - 1) {
@@ -691,6 +503,7 @@ async function callSingleChatCompletion(
       return msg;
     });
 
+    const isOmniReasoning = model.toLowerCase().includes('nemotron-3-nano-omni');
     const response = await fetch(NVIDIA_CHAT_URL, {
       method: 'POST',
       headers: {
@@ -703,8 +516,9 @@ async function callSingleChatCompletion(
           { role: 'system', content: `${SYSTEM_PROMPT}\n${decisionContext}` },
           ...formattedMessages,
         ],
-        temperature: 0.5,
-        max_tokens: screenImage ? 1000 : 900,
+        temperature: isOmniReasoning ? 0.6 : 0.5,
+        ...(isOmniReasoning ? { top_p: 0.95, reasoning_budget: 1024 } : {}),
+        max_tokens: isOmniReasoning ? 2048 : screenImage ? 1000 : 900,
         stream: false,
       }),
       signal: controller.signal,
@@ -721,7 +535,10 @@ async function callSingleChatCompletion(
     const rawContent = data.choices?.[0]?.message?.content;
     const reply =
       typeof rawContent === 'string'
-        ? rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+        ? rawContent
+            .replace(/<think>[\s\S]*?<\/think>/gi, '')
+            .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '')
+            .trim()
         : '';
     if (!reply) {
       return { ok: false, status: 502, errText: 'Empty response from model.' };
@@ -775,15 +592,10 @@ async function callNvidiaChat(
           1
         )}% safety confidence, verdict=${decision.verdict}). Gently advise human confirmation or a backup if the user proposes executing a risky action.`) + memoryBlock;
 
-  // Always try the verified fast Vision-Language model first even if a stale client tab requests a degraded/slow model
+  // NVIDIA-only model routing: prefer last working VL model + live /v1/models discovery
   const PRIMARY_FAST_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
   const candidates = screenImage
-    ? [
-        PRIMARY_FAST_MODEL,
-        'nvidia/nemotron-nano-12b-v2-vl',
-        'meta/llama-3.2-11b-vision-instruct',
-        'meta/llama-3.2-90b-vision-instruct',
-      ]
+    ? (await getOrderedVisionModels(apiKey)).slice(0, 10)
     : [PRIMARY_FAST_MODEL, preferredModel].filter((id, idx, arr) => arr.indexOf(id) === idx);
 
   let lastError = '';
@@ -802,12 +614,13 @@ async function callNvidiaChat(
     );
     if (attempt.ok) {
       modelCooldownUntil.delete(candidate);
+      if (screenImage) lastWorkingVisionModel = candidate;
       return {
         reply: attempt.reply,
         mode: 'live',
-        model: screenImage ? preferredModel : candidate,
+        model: candidate,
         notice:
-          candidate !== preferredModel
+          candidate !== preferredModel && !screenImage
             ? `Switched automatically to ${candidate} because ${preferredModel} was unavailable.`
             : decision.warning,
       };
@@ -901,18 +714,16 @@ function getPreferredVoiceId(input?: unknown): string {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const nvidiaConfigured = Boolean(getNvidiaApiKey());
-    const geminiConfigured = Boolean(getGeminiApiKey());
     res.json({
       ok: true,
-      configured: nvidiaConfigured || geminiConfigured,
+      configured: nvidiaConfigured,
       nvidiaConfigured,
-      geminiConfigured,
-      geminiModel: GEMINI_DEFAULT_MODEL,
+      geminiConfigured: false,
       elevenLabsConfigured: Boolean(getElevenLabsApiKey()),
-      screenVisionConfigured: geminiConfigured || nvidiaConfigured,
-      screenVisionProvider: geminiConfigured ? 'gemini' : nvidiaConfigured ? 'nvidia' : 'none',
+      screenVisionConfigured: nvidiaConfigured,
+      screenVisionProvider: nvidiaConfigured ? 'nvidia' : 'none',
       decisionModel: NVIDIA_DECISION_MODEL,
-      chatModel: geminiConfigured && !nvidiaConfigured ? GEMINI_DEFAULT_MODEL : getDefaultChatModel(),
+      chatModel: getDefaultChatModel(),
     });
   });
 
@@ -1234,24 +1045,441 @@ function getPreferredVoiceId(input?: unknown): string {
         : undefined;
 
     const localPlan = parseAutomationCommand(command);
-    const geminiKey = getGeminiApiKey();
-
-    if (geminiKey && (!localPlan.intentDetected || screenImage)) {
-      try {
-        const aiPlan = await callGeminiAutomationPlanner(command, geminiKey, screenImage);
-        res.json({
-          ...aiPlan,
-          geminiUsed: true,
-        });
-        return;
-      } catch {
-        // Gracefully return deterministic local plan if Gemini is temporarily unreachable
-      }
-    }
-
     res.json({
       ...localPlan,
       geminiUsed: false,
+    });
+  });
+
+  app.post('/api/pc-agent/step', requireAllowedUser, async (req: Request, res: Response) => {
+    const body = req.body as Record<string, unknown> | undefined;
+    const command = typeof body?.command === 'string' ? body.command.trim().slice(0, 1200) : '';
+    const rawScreenImage = typeof body?.screenImage === 'string' ? body.screenImage.trim() : '';
+    const screenImage =
+      rawScreenImage &&
+      rawScreenImage.length <= 2_800_000 &&
+      /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(rawScreenImage)
+        ? rawScreenImage
+        : undefined;
+    const screenWidth = Math.max(320, Math.min(7680, Number(body?.screenWidth) || 1920));
+    const screenHeight = Math.max(240, Math.min(4320, Number(body?.screenHeight) || 1080));
+    const priorSteps = Array.isArray(body?.history)
+      ? body.history.filter((s): s is string => typeof s === 'string').slice(-6)
+      : [];
+    const recentContext = Array.isArray(body?.recentContext)
+      ? body.recentContext.filter((s): s is string => typeof s === 'string').slice(-4)
+      : [];
+
+    if (!command) {
+      res.status(400).json({ error: 'Please provide a command.' });
+      return;
+    }
+
+    const nvidiaKey = getNvidiaApiKey();
+    if (!nvidiaKey) {
+      res.status(503).json({
+        error: 'NVIDIA_API_KEY is required for live visual PC control.',
+      });
+      return;
+    }
+
+    const plannerPrompt = `You are ULTRON's live Windows Computer-Use Vision Agent.
+Look carefully at the attached screenshot of the user's Windows PC (actual size ${screenWidth}x${screenHeight}).
+User request: "${command}"
+${recentContext.length > 0 ? `Recent conversation context (use this to resolve "play kro", "it", "that song", etc.):\n- ${recentContext.join('\n- ')}` : ''}
+${priorSteps.length > 0 ? `Steps already executed in this turn:\n- ${priorSteps.join('\n- ')}` : ''}
+
+CRITICAL RULES:
+1. Return ONLY valid JSON (no markdown code fences, no extra commentary, NO <tool_call> tags).
+2. Coordinates MUST be normalized integers from 0 to 1000 (x: 0=left, 1000=right; y: 0=top, 1000=bottom).
+3. REUSE already-open windows/tabs! For example, if Chrome or YouTube is already visible in the screenshot, click its search bar or press ctrl+l instead of opening a duplicate browser window.
+4. To play a song on YouTube:
+   - If YouTube search results are visible and the song matches, click the video thumbnail/title directly and set "done": true.
+   - If YouTube is open on homepage/another video, click the YouTube search box (or press "/" on YouTube), type the song name with "pressEnter": true, and set "done": false so the next screenshot lets you click the song!
+   - If YouTube is NOT open anywhere, emit open_url to "https://www.youtube.com/results?search_query=..." with "done": false.
+5. For Notepad saving, use hotkey ["ctrl", "s"].
+6. Set "sensitive": true ONLY if the action involves private/financial/security data (passwords, OTP, banking, payments, deleting files, shutting down PC, closing unsaved work). Normal browsing, YouTube, music, clicking buttons, scrolling, and Notepad typing are "sensitive": false.
+7. Allowed action types ONLY:
+   - {"type":"click","x":500,"y":500,"label":"..."}
+   - {"type":"double_click","x":500,"y":500,"label":"..."}
+   - {"type":"move","x":500,"y":500,"label":"..."}
+   - {"type":"type","text":"...","pressEnter":true,"label":"..."}
+   - {"type":"hotkey","keys":["ctrl","s"],"label":"..."}
+   - {"type":"scroll","amount":-400,"label":"..."}
+   - {"type":"open_url","url":"https://...","label":"..."}
+   - {"type":"open_app","target":"chrome|notepad|code|explorer|calc","label":"..."}
+   - {"type":"wait","seconds":1.5,"label":"..."}
+
+Output schema:
+{"say":"Short natural reply matching user language (Hinglish/Hindi/English)","sensitive":false,"sensitiveReason":"","done":true,"actions":[...]}`;
+
+    const RISKY_RE = /\b(delete|rmdir|format|shutdown|restart|password|passwd|otp|bank|payment|credit\s*card|cvv|transfer|send\s+money|upi)\b/i;
+    const allowedTypes = new Set([
+      'click', 'double_click', 'move', 'type', 'hotkey', 'scroll', 'open_url', 'open_app', 'wait',
+    ]);
+    const allowedApps = new Set([
+      'chrome', 'msedge', 'firefox', 'code', 'wt', 'explorer',
+      'notepad', 'calc', 'mspaint', 'taskmgr', 'winword', 'excel',
+      'powerpnt', 'spotify', 'vlc', 'discord', 'telegram', 'ms-settings:', 'whatsapp:',
+    ]);
+    const buildAgentPayload = (
+      parsed: {
+        say?: unknown;
+        sensitive?: unknown;
+        sensitiveReason?: unknown;
+        done?: unknown;
+        actions?: unknown;
+      },
+      modelUsed: string
+    ) => {
+      const safeActions: Array<Record<string, unknown>> = [];
+      let forceSensitive = Boolean(parsed.sensitive);
+      let sensitiveReason =
+        typeof parsed.sensitiveReason === 'string' ? parsed.sensitiveReason.slice(0, 160) : '';
+      if (Array.isArray(parsed.actions)) {
+        for (const rawAct of parsed.actions.slice(0, 5)) {
+          if (!rawAct || typeof rawAct !== 'object') continue;
+          const act = rawAct as Record<string, unknown>;
+          const type = String(act.type || '').trim();
+          if (!allowedTypes.has(type)) continue;
+          const label = typeof act.label === 'string' ? act.label.slice(0, 80) : type;
+          if (type === 'click' || type === 'double_click' || type === 'move') {
+            const nx = Number(act.x);
+            const ny = Number(act.y);
+            if (!Number.isFinite(nx) || !Number.isFinite(ny)) continue;
+            safeActions.push({
+              type,
+              x: Math.max(0, Math.min(screenWidth - 1, Math.round((nx / 1000) * screenWidth))),
+              y: Math.max(0, Math.min(screenHeight - 1, Math.round((ny / 1000) * screenHeight))),
+              label,
+            });
+          } else if (type === 'type') {
+            const text = typeof act.text === 'string' ? act.text.slice(0, 500) : '';
+            if (!text) continue;
+            if (RISKY_RE.test(text) || RISKY_RE.test(command)) {
+              forceSensitive = true;
+              if (!sensitiveReason) sensitiveReason = 'Typing may involve private/sensitive data.';
+            }
+            safeActions.push({ type, text, pressEnter: Boolean(act.pressEnter), label });
+          } else if (type === 'hotkey' && Array.isArray(act.keys)) {
+            const keys = act.keys
+              .map((k) => String(k).toLowerCase().trim())
+              .filter(Boolean)
+              .slice(0, 4);
+            if (keys.length === 0) continue;
+            const joined = keys.join('+');
+            if (joined === 'alt+f4' || joined === 'ctrl+alt+del' || joined === 'shift+delete') {
+              forceSensitive = true;
+              if (!sensitiveReason) sensitiveReason = `System hotkey ${joined.toUpperCase()} needs confirmation.`;
+            }
+            safeActions.push({ type, keys, label });
+          } else if (type === 'scroll') {
+            safeActions.push({
+              type,
+              amount: Math.max(-2000, Math.min(2000, Number(act.amount) || -400)),
+              label,
+            });
+          } else if (type === 'open_url') {
+            const safeUrl = sanitizeSafeHttpUrl(typeof act.url === 'string' ? act.url : undefined);
+            if (!safeUrl) continue;
+            safeActions.push({ type, url: safeUrl, label });
+          } else if (type === 'open_app') {
+            const target = typeof act.target === 'string' ? act.target.trim().toLowerCase() : '';
+            if (!allowedApps.has(target)) continue;
+            safeActions.push({ type, target, label });
+          } else if (type === 'wait') {
+            safeActions.push({
+              type,
+              seconds: Math.max(0.2, Math.min(4, Number(act.seconds) || 1.2)),
+              label,
+            });
+          }
+        }
+      }
+      if (RISKY_RE.test(command) && safeActions.length > 0) {
+        forceSensitive = true;
+        if (!sensitiveReason) sensitiveReason = 'Command touches sensitive/destructive keywords.';
+      }
+      return {
+        ok: true,
+        model: modelUsed,
+        say:
+          typeof parsed.say === 'string' && parsed.say.trim()
+            ? parsed.say.trim().slice(0, 600)
+            : 'Done.',
+        sensitive: forceSensitive,
+        sensitiveReason,
+        done: parsed.done !== false,
+        actions: safeActions,
+      };
+    };
+
+    const attemptErrors: string[] = [];
+    const visionModels = await getOrderedVisionModels(nvidiaKey);
+    const maxAttempts = Math.min(10, visionModels.length);
+    for (const model of visionModels.slice(0, maxAttempts)) {
+      const cooldown = modelCooldownUntil.get(model) || 0;
+      if (Date.now() < cooldown) {
+        attemptErrors.push(`${model}:cooldown`);
+        continue;
+      }
+      const startedAt = Date.now();
+      const controller = new AbortController();
+      const isOmni = model.includes('nemotron-3-nano-omni');
+      const timer = setTimeout(() => controller.abort(), isOmni ? 22_000 : 18_000);
+      try {
+        const useStream = isOmni;
+        const makeBody = (withBudget: boolean) =>
+          JSON.stringify({
+            model,
+            messages: [
+              {
+                role: 'user',
+                content: screenImage
+                  ? [
+                      { type: 'text', text: plannerPrompt },
+                      { type: 'image_url', image_url: { url: screenImage } },
+                    ]
+                  : plannerPrompt,
+              },
+            ],
+            temperature: 0.2,
+            ...(isOmni && withBudget ? { top_p: 0.9, reasoning_budget: 0 } : {}),
+            max_tokens: isOmni ? 1000 : 800,
+            stream: useStream,
+          });
+
+        const makeHeaders = () => ({
+          Authorization: `Bearer ${nvidiaKey}`,
+          'Content-Type': 'application/json',
+          Accept: useStream ? 'text/event-stream' : 'application/json',
+        });
+
+        let response = await fetch(NVIDIA_CHAT_URL, {
+          method: 'POST',
+          headers: makeHeaders(),
+          body: makeBody(true),
+          signal: controller.signal,
+        });
+
+        // Some endpoints reject reasoning_budget with 400/422; retry once cleanly without it.
+        if (!response.ok && isOmni && (response.status === 400 || response.status === 422)) {
+          response = await fetch(NVIDIA_CHAT_URL, {
+            method: 'POST',
+            headers: makeHeaders(),
+            body: makeBody(false),
+            signal: controller.signal,
+          });
+        }
+
+        if (!response.ok) {
+          attemptErrors.push(`${model}:${response.status}`);
+          console.log(
+            `[pc-agent] ${model} -> HTTP ${response.status} (${Date.now() - startedAt}ms)`
+          );
+          if (response.status === 403 || response.status === 404 || response.status === 410) {
+            modelCooldownUntil.set(model, Date.now() + 10 * 60_000);
+          } else if (response.status === 400 || response.status === 422) {
+            // Likely a text-only model rejecting image_url payload; skip briefly
+            modelCooldownUntil.set(model, Date.now() + 3 * 60_000);
+          } else if (response.status === 429) {
+            modelCooldownUntil.set(model, Date.now() + 15_000);
+          } else if (response.status >= 500) {
+            modelCooldownUntil.set(model, Date.now() + 20_000);
+          }
+          continue;
+        }
+
+        let raw = '';
+        const contentType = response.headers.get('content-type') || '';
+        if (useStream && contentType.includes('text/event-stream') && response.body) {
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let contentParts = '';
+          let reasoningParts = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith('data:')) continue;
+              const payloadStr = trimmed.slice(5).trim();
+              if (!payloadStr || payloadStr === '[DONE]') continue;
+              try {
+                const chunk = JSON.parse(payloadStr) as {
+                  choices?: Array<{
+                    delta?: { content?: string | null; reasoning_content?: string | null };
+                  }>;
+                };
+                const delta = chunk.choices?.[0]?.delta;
+                if (typeof delta?.content === 'string') contentParts += delta.content;
+                if (typeof delta?.reasoning_content === 'string') {
+                  reasoningParts += delta.reasoning_content;
+                }
+              } catch {
+                // ignore malformed SSE chunk
+              }
+            }
+          }
+          raw = (contentParts || reasoningParts).trim();
+        } else {
+          const data = (await response.json()) as {
+            choices?: Array<{ message?: { content?: string | null; reasoning_content?: string | null } }>;
+          };
+          raw = (
+            data.choices?.[0]?.message?.content ||
+            data.choices?.[0]?.message?.reasoning_content ||
+            ''
+          ).trim();
+        }
+
+        raw = raw
+          .replace(/<think>[\s\S]*?<\/think>/gi, '')
+          .replace(/```json\s*/gi, '')
+          .replace(/```\s*/g, '')
+          .trim();
+        const jsonMatch = raw.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) {
+          attemptErrors.push(`${model}:no-json`);
+          continue;
+        }
+        let parsed: {
+          say?: unknown;
+          sensitive?: unknown;
+          sensitiveReason?: unknown;
+          done?: unknown;
+          actions?: unknown;
+        };
+        try {
+          parsed = JSON.parse(jsonMatch[0]);
+        } catch {
+          attemptErrors.push(`${model}:bad-json`);
+          continue;
+        }
+
+        const allowedTypes = new Set([
+          'click',
+          'double_click',
+          'move',
+          'type',
+          'hotkey',
+          'scroll',
+          'open_url',
+          'open_app',
+          'wait',
+        ]);
+        const allowedApps = new Set([
+          'chrome', 'msedge', 'firefox', 'code', 'wt', 'explorer',
+          'notepad', 'calc', 'mspaint', 'taskmgr', 'winword', 'excel',
+          'powerpnt', 'spotify', 'vlc', 'discord', 'telegram', 'ms-settings:', 'whatsapp:',
+        ]);
+        const safeActions: Array<Record<string, unknown>> = [];
+        let forceSensitive = Boolean(parsed.sensitive);
+        let sensitiveReason =
+          typeof parsed.sensitiveReason === 'string' ? parsed.sensitiveReason.slice(0, 160) : '';
+
+        if (Array.isArray(parsed.actions)) {
+          for (const rawAct of parsed.actions.slice(0, 5)) {
+            if (!rawAct || typeof rawAct !== 'object') continue;
+            const act = rawAct as Record<string, unknown>;
+            const type = String(act.type || '').trim();
+            if (!allowedTypes.has(type)) continue;
+            const label = typeof act.label === 'string' ? act.label.slice(0, 80) : type;
+            if (type === 'click' || type === 'double_click' || type === 'move') {
+              const nx = Number(act.x);
+              const ny = Number(act.y);
+              if (!Number.isFinite(nx) || !Number.isFinite(ny)) continue;
+              const px = Math.max(0, Math.min(screenWidth - 1, Math.round((nx / 1000) * screenWidth)));
+              const py = Math.max(0, Math.min(screenHeight - 1, Math.round((ny / 1000) * screenHeight)));
+              safeActions.push({ type, x: px, y: py, label });
+            } else if (type === 'type') {
+              const text = typeof act.text === 'string' ? act.text.slice(0, 500) : '';
+              if (!text) continue;
+              if (RISKY_RE.test(text) || RISKY_RE.test(command)) {
+                forceSensitive = true;
+                if (!sensitiveReason) sensitiveReason = 'Typing may involve private/sensitive data.';
+              }
+              safeActions.push({
+                type,
+                text,
+                pressEnter: Boolean(act.pressEnter),
+                label,
+              });
+            } else if (type === 'hotkey' && Array.isArray(act.keys)) {
+              const keys = act.keys
+                .map((k) => String(k).toLowerCase().trim())
+                .filter(Boolean)
+                .slice(0, 4);
+              if (keys.length === 0) continue;
+              const joined = keys.join('+');
+              if (joined === 'alt+f4' || joined === 'ctrl+alt+del' || joined === 'shift+delete') {
+                forceSensitive = true;
+                if (!sensitiveReason) sensitiveReason = `System hotkey ${joined.toUpperCase()} needs confirmation.`;
+              }
+              safeActions.push({ type, keys, label });
+            } else if (type === 'scroll') {
+              const amount = Math.max(-2000, Math.min(2000, Number(act.amount) || -400));
+              safeActions.push({ type, amount, label });
+            } else if (type === 'open_url') {
+              const safeUrl = sanitizeSafeHttpUrl(typeof act.url === 'string' ? act.url : undefined);
+              if (!safeUrl) continue;
+              safeActions.push({ type, url: safeUrl, label });
+            } else if (type === 'open_app') {
+              const target = typeof act.target === 'string' ? act.target.trim().toLowerCase() : '';
+              if (!allowedApps.has(target)) continue;
+              safeActions.push({ type, target, label });
+            } else if (type === 'wait') {
+              const seconds = Math.max(0.2, Math.min(4, Number(act.seconds) || 1.2));
+              safeActions.push({ type, seconds, label });
+            }
+          }
+        }
+
+        if (RISKY_RE.test(command) && safeActions.length > 0) {
+          forceSensitive = true;
+          if (!sensitiveReason) sensitiveReason = 'Command touches sensitive/destructive keywords.';
+        }
+
+        modelCooldownUntil.delete(model);
+        lastWorkingVisionModel = model;
+        console.log(`[pc-agent] ${model} -> OK (${Date.now() - startedAt}ms)`);
+        res.json({
+          ok: true,
+          model,
+          say:
+            typeof parsed.say === 'string' && parsed.say.trim()
+              ? parsed.say.trim().slice(0, 600)
+              : 'Done.',
+          sensitive: forceSensitive,
+          sensitiveReason,
+          done: parsed.done !== false,
+          actions: safeActions,
+        });
+        return;
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        attemptErrors.push(`${model}:${isAbort ? 'timeout' : 'error'}`);
+        console.log(
+          `[pc-agent] ${model} -> ${isAbort ? 'timeout' : 'error'} (${Date.now() - startedAt}ms)`
+        );
+        if (isAbort) {
+          modelCooldownUntil.set(model, Date.now() + 20_000);
+        }
+        continue;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    res.status(502).json({
+      error:
+        attemptErrors.length > 0
+          ? `Vision agent failed (${attemptErrors.join(' | ')})`
+          : 'Vision agent could not generate actions right now.',
     });
   });
 
@@ -1298,12 +1526,8 @@ function getPreferredVoiceId(input?: unknown): string {
       rawThinking === 'minimal' || rawThinking === 'medium' || rawThinking === 'high'
         ? rawThinking
         : 'low';
-    const providerPref =
-      body?.provider === 'gemini' || body?.provider === 'nvidia' ? body.provider : 'auto';
-
     const model = normalizeChatModel(body?.model || process.env.NVIDIA_CHAT_MODEL);
     const nvidiaKey = getNvidiaApiKey();
-    const geminiKey = getGeminiApiKey();
 
     try {
       const decision = parseSystemOneResponse(
@@ -1311,121 +1535,33 @@ function getPreferredVoiceId(input?: unknown): string {
         'demo'
       );
 
-      // 1. Explicit Gemini preference, OR live screen vision (prefer Gemini when configured), OR auto mode when NVIDIA is absent
-      if (
-        geminiKey &&
-        (providerPref === 'gemini' ||
-          (providerPref === 'auto' && (Boolean(screenImage) || !nvidiaKey)))
-      ) {
-        try {
-          const gemResult = await callGeminiChat(
-            messages,
-            decision,
-            geminiKey,
-            memories,
-            screenImage,
-            talkMode,
-            researchMode,
-            thinkingLevel
-          );
-          res.json({
-            reply: gemResult.reply,
-            decision,
-            mode: gemResult.mode,
-            model: gemResult.model,
-            provider: gemResult.provider,
-            usedScreen: Boolean(screenImage),
-          });
-          return;
-        } catch (geminiErr) {
-          // If Gemini key is invalid/unavailable in auto mode, seamlessly fall back to NVIDIA
-          if (providerPref === 'auto' && nvidiaKey) {
-            const chatMessages = researchMode
-              ? [{ role: 'assistant' as const, content: RESEARCH_MODE_ADDON.trim() }, ...messages]
-              : messages;
-            const chatResult = await callNvidiaChat(
-              chatMessages,
-              model,
-              decision,
-              nvidiaKey,
-              memories,
-              screenImage,
-              talkMode
-            );
-            res.json({
-              reply: chatResult.reply,
-              decision,
-              mode: chatResult.mode,
-              model: chatResult.model,
-              provider: 'nvidia',
-              notice: 'GEMINI_API_KEY was rejected — replied seamlessly via NVIDIA Nemotron.',
-              usedScreen: Boolean(screenImage),
-            });
-            return;
-          }
-          const rawMsg = geminiErr instanceof Error ? geminiErr.message : '';
-          throw new Error(
-            /API_KEY_INVALID|400|403|401/i.test(rawMsg)
-              ? 'GEMINI_API_KEY is invalid or rejected by Google AI Studio. Update it in Settings → Secrets (or switch AI Engine to Auto/NVIDIA).'
-              : rawMsg || 'Unable to reach Google AI Studio Gemini API.'
-          );
-        }
-      }
-
-      // 2. Try NVIDIA Nemotron when requested or available
-      if (nvidiaKey && providerPref !== 'gemini') {
-        try {
-          const chatMessages = researchMode
-            ? [
-                { role: 'assistant' as const, content: RESEARCH_MODE_ADDON.trim() },
-                ...messages,
-              ]
-            : messages;
-          const chatResult = await callNvidiaChat(
-            chatMessages,
-            model,
-            decision,
-            nvidiaKey,
-            memories,
-            screenImage,
-            talkMode
-          );
-          res.json({
-            reply: chatResult.reply,
-            decision,
-            mode: chatResult.mode,
-            model: chatResult.model,
-            provider: 'nvidia',
-            notice: chatResult.notice,
-            usedScreen: Boolean(screenImage),
-          });
-          return;
-        } catch (nvidiaErr) {
-          // Seamless fallback to Gemini if NVIDIA key returns 401/403/timeout in auto mode
-          if (geminiKey && providerPref === 'auto') {
-            const gemResult = await callGeminiChat(
-              messages,
-              decision,
-              geminiKey,
-              memories,
-              screenImage,
-              talkMode,
-              researchMode,
-              thinkingLevel
-            );
-            res.json({
-              reply: gemResult.reply,
-              decision,
-              mode: gemResult.mode,
-              model: gemResult.model,
-              provider: gemResult.provider,
-              notice: 'NVIDIA endpoint unavailable — replied via Google AI Studio (Gemini).',
-              usedScreen: Boolean(screenImage),
-            });
-            return;
-          }
-          throw nvidiaErr;
-        }
+      // Strictly NVIDIA-only chat & screen vision routing
+      if (nvidiaKey) {
+        const chatMessages = researchMode
+          ? [
+              { role: 'assistant' as const, content: RESEARCH_MODE_ADDON.trim() },
+              ...messages,
+            ]
+          : messages;
+        const chatResult = await callNvidiaChat(
+          chatMessages,
+          model,
+          decision,
+          nvidiaKey,
+          memories,
+          screenImage,
+          talkMode
+        );
+        res.json({
+          reply: chatResult.reply,
+          decision,
+          mode: chatResult.mode,
+          model: chatResult.model,
+          provider: 'nvidia',
+          notice: chatResult.notice,
+          usedScreen: Boolean(screenImage),
+        });
+        return;
       }
 
       // 3. No live keys configured -> deterministic preview reply

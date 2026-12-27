@@ -2,12 +2,19 @@ import type { User } from 'firebase/auth';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AutomationPanel } from './components/AutomationPanel';
 import { ChatHistoryDrawer } from './components/ChatHistoryDrawer';
+import { DynamicIslandHUD, type IslandTab } from './components/DynamicIslandHUD';
 import {
-  CognitiveCoreView,
   type AiProviderPref,
   type WorkspacePanelMode,
 } from './components/CognitiveCoreView';
 import { DecisionGuardPanel } from './components/DecisionGuardPanel';
+import { HandGesturePanel } from './components/HandGesturePanel';
+import {
+  DEFAULT_OLLAMA_URL,
+  chatWithLocalOllama,
+  pickPreferredLlamaModel,
+  probeLocalOllama,
+} from './lib/llamaClient';
 import { MemoryHistoryPanel } from './components/MemoryHistoryPanel';
 import { NetworkStatusPanel } from './components/NetworkStatusPanel';
 import { PortraitStage } from './components/PortraitStage';
@@ -24,7 +31,12 @@ import {
   isScreenQuery,
   type AssistantMode,
 } from './lib/assistantMode';
-import { parseAutomationCommand, type AutomationPlan } from './lib/automation';
+import {
+  DEFAULT_LOCAL_BRIDGE_URL,
+  normalizeBridgeUrl,
+  parseAutomationCommand,
+  type AutomationPlan,
+} from './lib/automation';
 import type { AvatarMood, AvatarPhase } from './lib/faceRig';
 import { auth, authedFetch, signInWithGoogle, signOutUser } from './lib/firebase';
 import {
@@ -100,6 +112,30 @@ export default function App() {
   const [projectionBurstKey, setProjectionBurstKey] = useState(0);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
   const [systemDrawerOpen, setSystemDrawerOpen] = useState(false);
+  const [handControlOpen, setHandControlOpen] = useState(false);
+  const [islandExpanded, setIslandExpanded] = useState(false);
+  const [islandTab, setIslandTab] = useState<IslandTab>('chat');
+  const [useLocalLlama, setUseLocalLlama] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('ultron_use_local_llama') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [ollamaUrl, setOllamaUrl] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('ultron_ollama_url') || DEFAULT_OLLAMA_URL;
+    } catch {
+      return DEFAULT_OLLAMA_URL;
+    }
+  });
+  const [localLlamaModel, setLocalLlamaModel] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('ultron_local_llama_model') || '';
+    } catch {
+      return '';
+    }
+  });
   const [providerPref, setProviderPref] = useState<AiProviderPref>('auto');
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('low');
   const [bridgeStatus, setBridgeStatus] = useState<'offline' | 'online' | 'checking'>('offline');
@@ -172,6 +208,11 @@ export default function App() {
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenPreviewTimerRef = useRef<number>(0);
   const talkLoopActiveRef = useRef(false);
+  const wakeWordActiveRef = useRef(false);
+  const wakeRecognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const wakeRestartTimerRef = useRef<number>(0);
+  const isListeningRef = useRef(false);
+  const isThinkingRef = useRef(false);
   const autoMicTimerRef = useRef<number>(0);
   const silenceRetriesRef = useRef(0);
   const lastVoiceRef = useRef<{ text: string; atMs: number }>({ text: '', atMs: 0 });
@@ -201,6 +242,16 @@ export default function App() {
   useEffect(() => {
     saveLocalMemories(memories);
   }, [memories]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('ultron_use_local_llama', useLocalLlama ? '1' : '0');
+      window.localStorage.setItem('ultron_ollama_url', ollamaUrl);
+      window.localStorage.setItem('ultron_local_llama_model', localLlamaModel);
+    } catch {
+      // ignore storage errors
+    }
+  }, [localLlamaModel, ollamaUrl, useLocalLlama]);
 
   useEffect(() => {
     let active = true;
@@ -728,6 +779,19 @@ export default function App() {
         revealReplyWordByWord(assistantMsg, shouldSpeakReply);
       };
 
+      // Detect Hand Gesture Control voice/chat commands ("hand control on", "gesture mode", "hath se control")
+      const lowerClean = cleaned.toLowerCase();
+      if (/\b(hand\s*control|hand\s*gesture|gesture\s*(?:mode|control)|hand\s*sign|hath\s*se\s*control)\b/i.test(lowerClean)) {
+        const wantsOff = /\b(off|stop|band|close|disable|hatao)\b/i.test(lowerClean);
+        setHandControlOpen(!wantsOff);
+        appendInstantReply(
+          wantsOff
+            ? 'Hand Control band kar diya.'
+            : 'Hand Gesture Control ON ho gaya! Dono haath door/paas karke Chrome zoom karein, 4–5 ungli right/left se tab badlein, 2 ungli hold se New Tab, aur mutthi hold se Chrome chhota karein.'
+        );
+        return;
+      }
+
       // Detect Research Mode / Normal Core Mode voice or text commands ("research mode on karo", "normal mode")
       const researchCmd = detectResearchModeCommand(cleaned);
       if (researchCmd.targetUiMode) {
@@ -753,25 +817,273 @@ export default function App() {
           : cleaned;
       const wantsScreen = Boolean(options?.forceScreen || isScreenQuery(promptToSend));
 
-      // Detect direct desktop/file/app automation intents ("Chrome open karo", "file open karo", "click 640, 360", etc.)
+      // Detect direct desktop/file/app automation intents ("Chrome open karo", "youtube open kro", "click 640, 360", etc.)
       const autoPlan = parseAutomationCommand(promptToSend);
-      if (autoPlan.intentDetected && autoPlan.actions.length > 0) {
+      const isPureScreenshotRequest =
+        autoPlan.intentDetected &&
+        autoPlan.actions.length > 0 &&
+        autoPlan.actions.every((a) => a.type === 'screenshot');
+      let hasPairedBridge = false;
+      try {
+        hasPairedBridge = Boolean(
+          (window.sessionStorage.getItem('ultron_pc_bridge_token') || '').trim() &&
+            normalizeBridgeUrl(window.sessionStorage.getItem('ultron_pc_bridge_url') || DEFAULT_LOCAL_BRIDGE_URL)
+        );
+      } catch {
+        hasPairedBridge = false;
+      }
+      const isYouTubeSearchOnly =
+        autoPlan.intentDetected &&
+        autoPlan.actions.length === 1 &&
+        autoPlan.actions[0].type === 'open_url' &&
+        Boolean(autoPlan.actions[0].url?.includes('youtube.com/results'));
+
+      if (
+        autoPlan.intentDetected &&
+        autoPlan.actions.length > 0 &&
+        !(isPureScreenshotRequest && wantsScreen) &&
+        !(isYouTubeSearchOnly && hasPairedBridge)
+      ) {
         setActivePlan(autoPlan);
+
+        let savedToken = '';
+        let savedUrl = DEFAULT_LOCAL_BRIDGE_URL;
+        try {
+          savedToken = (window.sessionStorage.getItem('ultron_pc_bridge_token') || '').trim();
+          savedUrl = (window.sessionStorage.getItem('ultron_pc_bridge_url') || DEFAULT_LOCAL_BRIDGE_URL).trim();
+        } catch {
+          // ignore storage access issues
+        }
+        const safeOrigin = normalizeBridgeUrl(savedUrl);
+
+        if (savedToken && safeOrigin) {
+          const executableActions = autoPlan.actions.filter(
+            (a) => a.type !== 'screenshot' && !(a.type === 'open_file' && !a.target)
+          );
+          if (executableActions.length > 0) {
+            const needsTerminalConfirm = executableActions.some(
+              (a) =>
+                a.type === 'click' ||
+                a.type === 'type' ||
+                a.type === 'hotkey' ||
+                (a.type === 'open_file' && Boolean(a.target))
+            );
+            setIsThinking(true);
+            setPhase('thinking');
+            setSubtitle(
+              needsTerminalConfirm
+                ? 'Executing on local PC bridge (sensitive actions prompt in PowerShell)...'
+                : 'Executing on local PC bridge...'
+            );
+            const results: string[] = [];
+            let anyFailure = false;
+            try {
+              for (let i = 0; i < executableActions.length; i++) {
+                const action = executableActions[i];
+                if (i > 0 && executableActions[i - 1].type === 'open_app' && action.type === 'type') {
+                  await new Promise((resolve) => window.setTimeout(resolve, 2400));
+                } else if (i > 0 && executableActions[i - 1].type === 'focus_app') {
+                  await new Promise((resolve) => window.setTimeout(resolve, 220));
+                }
+                const res = await fetch(`${safeOrigin}/execute`, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${savedToken}`,
+                  },
+                  body: JSON.stringify(action),
+                });
+                const data = (await res.json().catch(() => ({}))) as {
+                  ok?: boolean;
+                  message?: string;
+                  error?: string;
+                };
+                if (res.ok && data.ok) {
+                  setBridgeStatus('online');
+                  results.push(data.message || `Executed: ${action.label}`);
+                } else {
+                  anyFailure = true;
+                  results.push(data.error || data.message || `Failed: ${action.label}`);
+                }
+              }
+            } catch {
+              anyFailure = true;
+              setBridgeStatus('offline');
+              results.push(
+                'Could not reach local PC bridge (127.0.0.1:8787). Make sure ultron_pc_agent.py is running.'
+              );
+            } finally {
+              setIsThinking(false);
+              setPhase('idle');
+            }
+
+            if (anyFailure) {
+              setTerminalMode('automation');
+              setProjectionOpen(true);
+              setProjectionBurstKey((k) => k + 1);
+            }
+            appendInstantReply(
+              `${anyFailure ? 'PC Bridge issue:' : 'Done on your PC:'}\n${results.join('\n')}`
+            );
+            return;
+          }
+        }
+
         setTerminalMode('automation');
         setProjectionOpen(true);
         setProjectionBurstKey((k) => k + 1);
-        const note = autoPlan.needsLocalBridge
-          ? 'Automation Hub opened! Since browsers cannot directly control Windows OS mouse/keyboard/native apps, click "PC Bridge Setup" to run ultron_pc_agent.py on your PC — or use the browser launcher/file picker directly.'
-          : 'Automation Hub opened! Click "Pick Local File" or "Open in Browser" to run this safely.';
+        const note = autoPlan.needsFilePicker
+          ? 'Automation Hub opened with this action! Click "Pick Local File" to choose a file safely.'
+          : savedToken
+            ? 'Automation Hub opened with this action ready — click "Run on PC" or "Open in Browser".'
+            : 'Automation Hub opened with this action ready! For direct PC launch/mouse/keyboard, click "PC Bridge Setup", paste your Session Token, and click "Run on PC" (or click "Open in Browser" for web apps like YouTube).';
         appendInstantReply(`${autoPlan.summary}\n${note}`);
         return;
       }
 
-      // If user asked about their screen while sharing isn't active, show one-click SHARE SCREEN button
-      if (wantsScreen && !isScreenSharing) {
-        setScreenPromptNeeded(true);
-        appendInstantReply(buildScreenNotSharedReply(promptToSend));
-        return;
+      // Live Computer-Use Vision Agent loop for natural UI tasks (reuses open tabs, clicks buttons/videos, plays songs, saves files)
+      const isNaturalQuestion =
+        /\b(?:kya|kyu|kyun|kaise|kahan|kha|where|what|why|how|who|which|explain|batao|dikhao|samjhao)\b/i.test(
+          promptToSend
+        ) && !/\b(?:play|chala|chalao|click|dabao|save|type|write|search|scroll|move|pause)\b/i.test(promptToSend);
+      const isVisualControlIntent =
+        !wantsScreen &&
+        !isNaturalQuestion &&
+        /\b(?:play|chala|chalao|song|gana|gaana|video|click|tap|dabao|press|save|ctrl|enter|pause|resume|mute|fullscreen|next|search|button|link|tab|close|minimize|maximize|notepad|youtube|chrome|mouse|cursor|type|write|likho|scroll)\b/i.test(
+          promptToSend
+        );
+
+      if (isVisualControlIntent) {
+        let savedToken = '';
+        let savedUrl = DEFAULT_LOCAL_BRIDGE_URL;
+        try {
+          savedToken = (window.sessionStorage.getItem('ultron_pc_bridge_token') || '').trim();
+          savedUrl = (window.sessionStorage.getItem('ultron_pc_bridge_url') || DEFAULT_LOCAL_BRIDGE_URL).trim();
+        } catch {
+          // ignore
+        }
+        const safeOrigin = normalizeBridgeUrl(savedUrl);
+        if (savedToken && safeOrigin) {
+          setIsThinking(true);
+          setPhase('thinking');
+          setSubtitle('Inspecting your screen & executing PC actions...');
+          const executedLog: string[] = [];
+          let finalSay = '';
+          let pausedForAuth = false;
+          let agentError = '';
+          const recentContext = nextHistory
+            .slice(-5, -1)
+            .map((m) => `${m.role === 'user' ? 'User' : 'ULTRON'}: ${m.content.slice(0, 180)}`);
+
+          try {
+            for (let step = 0; step < 3; step++) {
+              // 1. Capture live Windows screenshot from PC bridge
+              const shotRes = await fetch(`${safeOrigin}/screenshot`, {
+                headers: { Authorization: `Bearer ${savedToken}` },
+                cache: 'no-store',
+              });
+              const shotData = (await shotRes.json().catch(() => ({}))) as {
+                ok?: boolean;
+                image?: string;
+                width?: number;
+                height?: number;
+                error?: string;
+              };
+              if (!shotRes.ok || !shotData.ok || !shotData.image) {
+                agentError = shotData.error || 'Could not capture PC screenshot from ultron_pc_agent.py.';
+                break;
+              }
+              setBridgeStatus('online');
+              setScreenPreviewUrl(shotData.image);
+
+              // 2. Ask NVIDIA Nemotron 3 Nano Omni Vision what exact clicks/keys to run next
+              const planRes = await authedFetch('/api/pc-agent/step', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  command: promptToSend,
+                  screenImage: shotData.image,
+                  screenWidth: shotData.width || 1920,
+                  screenHeight: shotData.height || 1080,
+                  history: executedLog,
+                  recentContext,
+                }),
+              });
+              const planData = (await planRes.json().catch(() => ({}))) as {
+                ok?: boolean;
+                say?: string;
+                sensitive?: boolean;
+                sensitiveReason?: string;
+                done?: boolean;
+                error?: string;
+                actions?: Array<Record<string, unknown>>;
+              };
+              if (!planRes.ok || !planData.ok) {
+                agentError = planData.error || `Vision action planner returned HTTP ${planRes.status}.`;
+                break;
+              }
+              if (planData.say) finalSay = planData.say;
+
+              const stepActions = Array.isArray(planData.actions) ? planData.actions : [];
+              if (stepActions.length === 0) break;
+
+              // 3. Pause immediately if the action looks private/sensitive/destructive
+              if (planData.sensitive) {
+                pausedForAuth = true;
+                finalSay = `Security Check: ${planData.sensitiveReason || 'This action looks private/sensitive.'}\nPlanned: ${stepActions.map((a) => String(a.label || a.type)).join(' → ')}\nPlease confirm directly in your PowerShell terminal or perform it manually if private.`;
+                break;
+              }
+
+              // 4. Execute safe UI actions directly on the PC bridge
+              for (const act of stepActions) {
+                const execRes = await fetch(`${safeOrigin}/execute`, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${savedToken}`,
+                  },
+                  body: JSON.stringify(act),
+                });
+                const execData = (await execRes.json().catch(() => ({}))) as {
+                  ok?: boolean;
+                  message?: string;
+                };
+                if (execRes.ok && execData.ok) {
+                  executedLog.push(execData.message || String(act.label || act.type));
+                } else {
+                  executedLog.push(`Stopped: ${execData.message || String(act.label || act.type)}`);
+                  break;
+                }
+              }
+
+              if (planData.done) break;
+              await new Promise((resolve) => window.setTimeout(resolve, 1400));
+            }
+          } catch (err) {
+            agentError = err instanceof Error ? err.message : 'Live PC agent connection failed.';
+          } finally {
+            setIsThinking(false);
+            setPhase('idle');
+          }
+
+          if (pausedForAuth || executedLog.length > 0) {
+            appendInstantReply(
+              pausedForAuth
+                ? finalSay
+                : `${finalSay || 'Done on your PC!'}\n${executedLog.map((line) => `• ${line}`).join('\n')}`
+            );
+            return;
+          }
+          if (agentError) {
+            const isBridgeIssue = /screenshot|404|not found|failed to fetch|network/i.test(agentError);
+            appendInstantReply(
+              isBridgeIssue
+                ? `Could not capture PC screenshot: ${agentError}\nMake sure the latest ultron_pc_agent.py is running with Pillow installed (py -m pip install pillow).`
+                : `Screenshot captured OK, par NVIDIA Vision API abhi slow/busy hai: ${agentError}\n10 second baad dobara try karein.`
+            );
+            return;
+          }
+        }
       }
 
       let screenImage: string | undefined;
@@ -781,6 +1093,43 @@ export default function App() {
         if (frame) {
           screenImage = frame;
           setScreenPreviewUrl(frame);
+        }
+      } else if (wantsScreen && !isScreenSharing) {
+        // Automatically grab an instant desktop screenshot via the paired local PC bridge (Snip & Sketch style)
+        let savedToken = '';
+        let savedUrl = DEFAULT_LOCAL_BRIDGE_URL;
+        try {
+          savedToken = (window.sessionStorage.getItem('ultron_pc_bridge_token') || '').trim();
+          savedUrl = (window.sessionStorage.getItem('ultron_pc_bridge_url') || DEFAULT_LOCAL_BRIDGE_URL).trim();
+        } catch {
+          // ignore
+        }
+        const safeOrigin = normalizeBridgeUrl(savedUrl);
+        if (savedToken && safeOrigin) {
+          try {
+            setSubtitle('Capturing live Windows screenshot via PC Bridge...');
+            const shotRes = await fetch(`${safeOrigin}/screenshot`, {
+              headers: { Authorization: `Bearer ${savedToken}` },
+              cache: 'no-store',
+            });
+            const shotData = (await shotRes.json().catch(() => ({}))) as {
+              ok?: boolean;
+              image?: string;
+            };
+            if (shotRes.ok && shotData.ok && typeof shotData.image === 'string') {
+              screenImage = shotData.image;
+              setScreenPreviewUrl(shotData.image);
+              setScreenPromptNeeded(false);
+              setBridgeStatus('online');
+            }
+          } catch {
+            // Fall through to Share Screen prompt if PC bridge is offline or outdated
+          }
+        }
+        if (!screenImage) {
+          setScreenPromptNeeded(true);
+          appendInstantReply(buildScreenNotSharedReply(promptToSend));
+          return;
         }
       }
 
@@ -814,22 +1163,7 @@ export default function App() {
           content: idx === arr.length - 1 && m.role === 'user' ? promptToSend : m.content,
         }));
 
-        const res = await authedFetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: activeModel,
-            messages: apiMessages,
-            memories: relevantMemories,
-            talkMode: shouldSpeakReply,
-            researchMode: uiMode === 'research',
-            thinkingLevel,
-            provider: providerPref,
-            ...(screenImage ? { screenImage } : {}),
-          }),
-        });
-
-        const payload = (await res.json()) as {
+        let payload: {
           reply?: string;
           decision?: ParsedDecisionSummary;
           mode?: 'live' | 'demo';
@@ -837,12 +1171,62 @@ export default function App() {
           error?: string;
         };
 
+        if (useLocalLlama && !screenImage) {
+          let chosenModel = localLlamaModel;
+          if (!chosenModel) {
+            const probed = await probeLocalOllama(ollamaUrl);
+            if (!probed.ok || probed.models.length === 0) {
+              throw new Error(
+                probed.error ||
+                  'Local Ollama model nahi mila. Island ke Llama tab mein Detect dabao ya Cloud mode use karo.'
+              );
+            }
+            chosenModel = pickPreferredLlamaModel(probed.models);
+            setLocalLlamaModel(chosenModel);
+          }
+          const localRes = await chatWithLocalOllama({
+            url: ollamaUrl,
+            model: chosenModel,
+            messages: apiMessages,
+            talkMode: shouldSpeakReply,
+            memories: relevantMemories,
+          });
+          payload = { reply: localRes.reply, mode: 'live', model: localRes.model };
+        } else {
+          const res = await authedFetch('/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: activeModel,
+              messages: apiMessages,
+              memories: relevantMemories,
+              talkMode: shouldSpeakReply,
+              researchMode: uiMode === 'research',
+              thinkingLevel,
+              provider: providerPref,
+              ...(screenImage ? { screenImage } : {}),
+            }),
+          });
+
+          payload = (await res.json()) as {
+            reply?: string;
+            decision?: ParsedDecisionSummary;
+            mode?: 'live' | 'demo';
+            model?: string;
+            error?: string;
+          };
+
+          if (!res.ok || !payload.reply) {
+            throw new Error(payload.error || 'Unable to generate a response right now.');
+          }
+        }
+
         const elapsedMs = performance.now() - startMs;
         setLastLatencyMs(elapsedMs);
         setLatencyHistory((prev) => [...prev.slice(-17), elapsedMs / 1000]);
 
-        if (!res.ok || !payload.reply) {
-          throw new Error(payload.error || 'Unable to generate a response right now.');
+        if (!payload.reply) {
+          throw new Error('Unable to generate a response right now.');
         }
 
         if (payload.model) setActiveModel(payload.model);
@@ -901,14 +1285,17 @@ export default function App() {
       assistantMode,
       captureScreenFrame,
       isScreenSharing,
+      localLlamaModel,
       memories,
       messages,
+      ollamaUrl,
       providerPref,
       revealReplyWordByWord,
       stopReveal,
       stopSpeech,
       thinkingLevel,
       uiMode,
+      useLocalLlama,
       user,
     ]
   );
@@ -1080,10 +1467,11 @@ export default function App() {
       };
 
       recognitionRef.current = rec;
+      wakeWordActiveRef.current = true;
       audioLevelRef.current = 0.55;
       setIsListening(true);
       setPhase('listening');
-      setSubtitle(talkLoopActiveRef.current ? 'Live call active… speak naturally, boss.' : 'Listening… speak naturally now.');
+      setSubtitle(talkLoopActiveRef.current ? 'Live talk on… bolo.' : 'Listening…');
       rec.start();
     } catch {
       setIsListening(false);
@@ -1093,6 +1481,143 @@ export default function App() {
   }, [stopReveal, stopSpeech]);
 
   startMicRef.current = startMicrophone;
+
+  useEffect(() => {
+    isListeningRef.current = isListening;
+  }, [isListening]);
+
+  useEffect(() => {
+    isThinkingRef.current = isThinking;
+  }, [isThinking]);
+
+  // Always-on hands-free Wake Word engine ("Ultra" / "Ultron" / "Hey Ultron")
+  // Arms automatically after the first voice interaction and auto-restarts gently when idle.
+  useEffect(() => {
+    const SpeechRecCtor =
+      (window as unknown as Record<string, new () => SpeechRecognitionInstance>).SpeechRecognition ||
+      (window as unknown as Record<string, new () => SpeechRecognitionInstance>)
+        .webkitSpeechRecognition;
+    if (!SpeechRecCtor) return;
+
+    const WAKE_RE = /\b(?:hey\s+|hello\s+|ok\s+|okay\s+|hi\s+|sun\s+)?(?:ultron|ultra|altron|altman|all\s*tron)\b[,.:!?]?\s*(.*)/i;
+
+    const playWakeChime = () => {
+      try {
+        const AudioCtor =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtor) return;
+        const ctx = audioCtxRef.current || new AudioCtor();
+        audioCtxRef.current = ctx;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(620, now);
+        osc.frequency.exponentialRampToValueAtTime(980, now + 0.11);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(0.11, now + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.2);
+      } catch {
+        // ignore audio errors
+      }
+    };
+
+    const stopWake = () => {
+      if (wakeRestartTimerRef.current) {
+        window.clearTimeout(wakeRestartTimerRef.current);
+        wakeRestartTimerRef.current = 0;
+      }
+      if (wakeRecognitionRef.current) {
+        const old = wakeRecognitionRef.current;
+        wakeRecognitionRef.current = null;
+        try {
+          (old as SpeechRecognitionInstance & { abort?: () => void }).abort?.();
+          old.stop();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const startWake = () => {
+      if (
+        !wakeWordActiveRef.current ||
+        isListeningRef.current ||
+        isThinkingRef.current ||
+        recognitionRef.current ||
+        wakeRecognitionRef.current
+      ) {
+        return;
+      }
+      try {
+        const rec = new SpeechRecCtor();
+        rec.lang = 'en-IN';
+        rec.continuous = true;
+        rec.interimResults = true;
+        let triggered = false;
+
+        rec.onresult = (event) => {
+          if (triggered || isListeningRef.current) return;
+          const results = event.results;
+          if (!results || results.length === 0) return;
+          const idx = results.length - 1;
+          const piece = results[idx]?.[0]?.transcript?.trim() || '';
+          if (!piece) return;
+          const match = piece.match(WAKE_RE);
+          if (!match) return;
+          const isFinal = results[idx]?.isFinal !== false;
+          const commandAfter = (match[1] || '').trim();
+          // If the user said a command right after "Ultra", wait for final result so we capture the full phrase
+          if (commandAfter && !isFinal && commandAfter.length < 18) return;
+
+          triggered = true;
+          stopWake();
+          stopSpeech();
+          stopReveal();
+          playWakeChime();
+
+          if (commandAfter.length >= 2) {
+            setSubtitle(`Wake word heard: "${commandAfter}"`);
+            void sendMessageRef.current(commandAfter);
+          } else {
+            setSubtitle('Haan? Listening…');
+            window.setTimeout(() => startMicRef.current(), 120);
+          }
+        };
+
+        rec.onerror = (event) => {
+          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            wakeWordActiveRef.current = false;
+          }
+        };
+
+        rec.onend = () => {
+          wakeRecognitionRef.current = null;
+          if (wakeWordActiveRef.current && !isListeningRef.current && !isThinkingRef.current && !recognitionRef.current) {
+            wakeRestartTimerRef.current = window.setTimeout(startWake, 650);
+          }
+        };
+
+        wakeRecognitionRef.current = rec;
+        rec.start();
+      } catch {
+        wakeRecognitionRef.current = null;
+      }
+    };
+
+    if (!isListening && !isThinking && wakeWordActiveRef.current) {
+      wakeRestartTimerRef.current = window.setTimeout(startWake, 550);
+    } else if (isListening || isThinking) {
+      stopWake();
+    }
+
+    return () => stopWake();
+  }, [isListening, isThinking, stopReveal, stopSpeech]);
 
   const handleToggleListen = () => {
     if (isListening && recognitionRef.current) {
@@ -1139,6 +1664,8 @@ export default function App() {
     stopReveal();
     setActiveConversationId(convId);
     setTerminalMode('chat');
+    setIslandTab('chat');
+    setIslandExpanded(true);
     setProjectionOpen(true);
     setProjectionBurstKey((k) => k + 1);
     if (user?.emailVerified) {
@@ -1403,6 +1930,7 @@ export default function App() {
           isScreenSharing={isScreenSharing}
           captureScreenFrame={captureScreenFrame}
           bridgeStatus={bridgeStatus}
+          initialPlan={activePlan}
           onBridgeStatusChange={setBridgeStatus}
           onPlannedActions={(plan) => setActivePlan(plan)}
           onClose={() => setTerminalMode('chat')}
@@ -1465,106 +1993,48 @@ export default function App() {
       <video ref={screenVideoRef} muted playsInline className="hidden" aria-hidden="true" />
 
       {uiMode === 'core' ? (
-        <CognitiveCoreView
-          userEmail={user?.emailVerified ? user.email : null}
+        <DynamicIslandHUD
           phase={phase}
           assistantMode={assistantMode}
-          isThinking={isThinking}
           isListening={isListening}
+          isThinking={isThinking}
+          isSpeaking={phase === 'speaking'}
           playingMessageId={playingMessageId}
           isScreenSharing={isScreenSharing}
-          geminiConfigured={geminiConfigured}
-          nvidiaConfigured={nvidiaConfigured}
-          elevenLabsConfigured={elevenLabsConfigured}
-          bridgeStatus={bridgeStatus}
-          providerPref={providerPref}
-          onChangeProviderPref={setProviderPref}
-          lastLatencyMs={lastLatencyMs}
-          messageCount={messages.length}
-          memoryCount={memories.length}
-          cacheSize={cacheSize}
-          safetyScore={decisionHistory.at(-1) ?? 86}
-          activePlan={activePlan}
-          panelMode={terminalMode}
-          onSelectPanelMode={(mode) => {
-            if (mode === 'memory') setMemoryPanelTab('memory');
-            setTerminalMode(mode);
-            setProjectionOpen(true);
-            setProjectionBurstKey((k) => k + 1);
-          }}
-          projectionOn={projectionOn}
-          onToggleProjection={() => setProjectionOn((v) => !v)}
-          projectionOpen={projectionOpen}
-          onSetProjectionOpen={(open) => {
-            setProjectionOpen(open);
-            if (open) setProjectionBurstKey((k) => k + 1);
-          }}
-          projectionBurstKey={projectionBurstKey}
-          audioLevelRef={audioLevelRef}
+          handControlOpen={handControlOpen}
+          expanded={islandExpanded}
+          activeTab={islandTab}
           subtitle={subtitle}
-          onTapVoiceOrb={() => {
-            if (playingMessageId || phase === 'speaking') {
-              stopSpeech();
-              stopReveal();
-              startMicrophone();
-              return;
-            }
-            handleToggleListen();
-          }}
-          onSwitchToResearch={() => {
-            setUiMode('research');
-            setProjectionOpen(false);
-          }}
-          onToggleVoiceMode={handleToggleVoice}
-          onToggleListen={handleToggleListen}
-          onToggleScreenShare={() => void handleToggleScreenShare()}
-          onSendCommand={(text) => void handleSendMessage(text)}
-          onTerminate={handleTerminate}
-          onSignOut={() => void handleGoogleSignOut()}
-          onOpenHistoryDrawer={() => setHistoryDrawerOpen(true)}
-          onOpenSystemDrawer={() => setSystemDrawerOpen(true)}
           alertText={error || voiceNotice || screenNotice || micNotice}
-          voiceOptions={voiceOptions}
-          selectedVoiceId={selectedVoiceId}
-          onSelectVoice={setSelectedVoiceId}
-          onNewChat={handleNewChat}
-          coreReplacement={
-            assistantMode === 'talk' && voiceEnabled ? (
-              <PortraitStage
-                phase={phase}
-                mood={mood}
-                speakingText={speakingText}
-                subtitle={subtitle}
-                voiceEnabled={voiceEnabled}
-                onToggleVoice={handleToggleVoice}
-                onTestSpeech={handleTestSpeech}
-                onSpeechComplete={() => {
-                  if (!audioPlayingRef.current && !streamingMessageId) {
-                    setPhase((prev) => (prev === 'speaking' ? 'idle' : prev));
-                  }
-                }}
-                boundaryPulseRef={boundaryPulseRef}
-                audioLevelRef={audioLevelRef}
-                audioPlayingRef={audioPlayingRef}
-                voiceOptions={voiceOptions}
-                selectedVoiceId={selectedVoiceId}
-                onSelectVoice={setSelectedVoiceId}
-                voiceProviderLabel={elevenLabsConfigured ? 'Auto-voice' : undefined}
-                decisionSummary={
-                  latestDecision
-                    ? {
-                        verdict: latestDecision.verdict,
-                        label: latestDecision.label,
-                        probability: latestDecision.probability,
-                      }
-                    : null
-                }
-              />
-            ) : undefined
+          messages={messages}
+          streamingMessageId={streamingMessageId}
+          streamingText={streamingText}
+          useLocalLlama={useLocalLlama}
+          onToggleLocalLlama={(enabled) => setUseLocalLlama(enabled)}
+          ollamaUrl={ollamaUrl}
+          onChangeOllamaUrl={setOllamaUrl}
+          localLlamaModel={localLlamaModel}
+          onSelectLocalLlamaModel={setLocalLlamaModel}
+          onSetExpanded={setIslandExpanded}
+          onSetActiveTab={setIslandTab}
+          onToggleListen={handleToggleListen}
+          onToggleHandControl={() => setHandControlOpen((v) => !v)}
+          onToggleScreenShare={() => void handleToggleScreenShare()}
+          onOpenHistory={() => setHistoryDrawerOpen(true)}
+          onOpenSettings={() => setSystemDrawerOpen(true)}
+          onOpenAutomation={() => {
+            setTerminalMode('automation');
+            setIslandTab('tool');
+            setIslandExpanded(true);
+          }}
+          onSendCommand={(text) => void handleSendMessage(text)}
+          onListenMessage={(msg) =>
+            speakOnDemand(msg.content, msg.decision?.tone ?? 'warm', msg.id)
           }
-        >
-          {activePanelContent}
-        </CognitiveCoreView>
+          onStopAudio={stopSpeech}
+          onNewChat={handleNewChat}
+          toolContent={activePanelContent}
+        />
       ) : (
         <ResearchModeView
           phase={phase}
@@ -1646,6 +2116,8 @@ export default function App() {
         selectedVoiceId={selectedVoiceId}
         onSelectVoice={setSelectedVoiceId}
         onToggleScreenShare={() => void handleToggleScreenShare()}
+        handControlOpen={handControlOpen}
+        onToggleHandControl={() => setHandControlOpen((v) => !v)}
         onOpenTool={(mode) => {
           setTerminalMode(mode);
           setProjectionOpen(true);
@@ -1653,6 +2125,19 @@ export default function App() {
         }}
         onSignOut={() => void handleGoogleSignOut()}
         onClose={() => setSystemDrawerOpen(false)}
+      />
+
+      {/* Real-time Local Hand Gesture Controller (MediaPipe, 0 API calls) */}
+      <HandGesturePanel
+        open={handControlOpen}
+        bridgeStatus={bridgeStatus}
+        onBridgeStatusChange={setBridgeStatus}
+        onOpenBridgeSetup={() => {
+          setTerminalMode('automation');
+          setProjectionOpen(true);
+          setProjectionBurstKey((k) => k + 1);
+        }}
+        onClose={() => setHandControlOpen(false)}
       />
     </div>
   );

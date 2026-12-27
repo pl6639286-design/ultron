@@ -15,7 +15,7 @@ import {
   Keyboard,
   Search,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   APP_CATALOG,
   DEFAULT_LOCAL_BRIDGE_URL,
@@ -39,6 +39,7 @@ interface AutomationPanelProps {
   isScreenSharing: boolean;
   captureScreenFrame: (maxWidth?: number, quality?: number) => string | null;
   bridgeStatus: 'offline' | 'online' | 'checking';
+  initialPlan?: AutomationPlan | null;
   onBridgeStatusChange: (status: 'offline' | 'online' | 'checking') => void;
   onPlannedActions?: (plan: AutomationPlan) => void;
   onClose: () => void;
@@ -59,19 +60,26 @@ export function AutomationPanel({
   isScreenSharing,
   captureScreenFrame,
   bridgeStatus,
+  initialPlan,
   onBridgeStatusChange,
   onPlannedActions,
   onClose,
 }: AutomationPanelProps) {
   const [command, setCommand] = useState('');
   const [planning, setPlanning] = useState(false);
-  const [plan, setPlan] = useState<AutomationPlan | null>(null);
+  const [plan, setPlan] = useState<AutomationPlan | null>(() => initialPlan ?? null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeCategory, setActiveCategory] = useState<'all' | AppCatalogEntry['category']>('all');
   const [appSearch, setAppSearch] = useState('');
   const [showBridgeSetup, setShowBridgeSetup] = useState(false);
-  const [bridgeUrl, setBridgeUrl] = useState(DEFAULT_LOCAL_BRIDGE_URL);
+  const [bridgeUrl, setBridgeUrl] = useState(() => {
+    try {
+      return window.sessionStorage.getItem('ultron_pc_bridge_url') || DEFAULT_LOCAL_BRIDGE_URL;
+    } catch {
+      return DEFAULT_LOCAL_BRIDGE_URL;
+    }
+  });
   const [bridgeToken, setBridgeToken] = useState(() => {
     try {
       return window.sessionStorage.getItem('ultron_pc_bridge_token') || '';
@@ -79,6 +87,16 @@ export function AutomationPanel({
       return '';
     }
   });
+
+  useEffect(() => {
+    if (initialPlan && initialPlan.actions.length > 0) {
+      setPlan(initialPlan);
+      setErrorMessage(null);
+      if (bridgeStatus !== 'online' && !bridgeToken.trim() && initialPlan.needsLocalBridge) {
+        setShowBridgeSetup(true);
+      }
+    }
+  }, [initialPlan, bridgeStatus, bridgeToken]);
   const [pickedFile, setPickedFile] = useState<{
     name: string;
     sizeLabel: string;
@@ -176,7 +194,54 @@ export function AutomationPanel({
     }
 
     setErrorMessage(null);
-    setStatusMessage(`Sending "${action.label}" to local PC bridge...`);
+    if (action.type === 'screenshot') {
+      setStatusMessage('Capturing desktop screenshot via local PC bridge...');
+      try {
+        const res = await fetch(`${safeOrigin}/screenshot`, {
+          headers: { Authorization: `Bearer ${bridgeToken.trim()}` },
+          cache: 'no-store',
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          image?: string;
+          width?: number;
+          height?: number;
+          error?: string;
+        };
+        if (res.ok && data.ok && data.image) {
+          onBridgeStatusChange('online');
+          setPickedFile({
+            name: `screenshot-${data.width || 0}x${data.height || 0}.jpg`,
+            sizeLabel: 'Live capture',
+            type: 'image/jpeg',
+            objectUrl: data.image,
+          });
+          setStatusMessage(
+            `Screenshot captured (${data.width || '?'}x${data.height || '?'}). Ask ULTRON "mere screen par kya chal raha hai" to analyze it.`
+          );
+        } else {
+          setErrorMessage(
+            data.error ||
+              'Screenshot failed. Download the latest ultron_pc_agent.py and run: py -m pip install pillow'
+          );
+        }
+      } catch {
+        onBridgeStatusChange('offline');
+        setErrorMessage('Could not reach local PC bridge. Make sure ultron_pc_agent.py is running.');
+      }
+      return;
+    }
+
+    const needsTerminalConfirm =
+      action.type === 'click' ||
+      action.type === 'type' ||
+      action.type === 'hotkey' ||
+      (action.type === 'open_file' && Boolean(action.target));
+    setStatusMessage(
+      needsTerminalConfirm
+        ? `Sending "${action.label}" — check your PowerShell window and type y + Enter to confirm (or start with --auto-confirm).`
+        : `Sending "${action.label}" to local PC bridge...`
+    );
     try {
       const res = await fetch(`${safeOrigin}/execute`, {
         method: 'POST',
@@ -371,7 +436,14 @@ export function AutomationPanel({
                 <input
                   type="text"
                   value={bridgeUrl}
-                  onChange={(e) => setBridgeUrl(e.target.value)}
+                  onChange={(e) => {
+                    setBridgeUrl(e.target.value);
+                    try {
+                      window.sessionStorage.setItem('ultron_pc_bridge_url', e.target.value);
+                    } catch {
+                      // ignore
+                    }
+                  }}
                   className="px-2 py-1.5 bg-[#070506] border border-[#ef4444]/40 text-[#f1f5f9] text-[10px] focus:outline-none focus:border-[#ff5a5a]"
                 />
               </label>

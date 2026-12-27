@@ -425,6 +425,60 @@ input[type='range'].ultron-slider::-webkit-slider-thumb {
   background: rgba(239, 68, 68, 0.62);
 }
 
+/* Dynamic Island expressive motion profiles (compositor-only) */
+@keyframes islandWaveCalm {
+  0%, 100% { transform: scaleY(0.38); opacity: 0.65; }
+  50% { transform: scaleY(0.72); opacity: 0.95; }
+}
+
+@keyframes islandWaveWarm {
+  0%, 100% { transform: scaleY(0.42); opacity: 0.8; }
+  50% { transform: scaleY(1); opacity: 1; }
+}
+
+@keyframes islandWaveExcited {
+  0%, 100% { transform: scaleY(0.48); }
+  35% { transform: scaleY(1.12); }
+  70% { transform: scaleY(0.68); }
+}
+
+@keyframes islandWavePlayful {
+  0%, 100% { transform: scaleY(0.35) translateY(0px); }
+  45% { transform: scaleY(1.04) translateY(-1px); }
+  75% { transform: scaleY(0.55) translateY(1px); }
+}
+
+@keyframes islandWaveAlert {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-2px); }
+  75% { transform: translateX(2px); }
+}
+
+@keyframes islandDropIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.island-drawer-enter {
+  animation: islandDropIn 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.island-motion-calm .island-bar { animation-name: islandWaveCalm; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+.island-motion-warm .island-bar { animation-name: islandWaveWarm; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+.island-motion-excited .island-bar { animation-name: islandWaveExcited; animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); animation-iteration-count: infinite; }
+.island-motion-playful .island-bar { animation-name: islandWavePlayful; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+.island-motion-listening .island-bar { animation-name: islandWaveWarm; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+.island-motion-thinking .island-bar { animation-name: islandWaveCalm; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+.island-motion-focused .island-bar { animation-name: islandWaveExcited; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+.island-motion-alert { animation: islandWaveAlert 280ms ease-in-out 1; }
+.island-motion-alert .island-bar { animation-name: islandWaveCalm; animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
